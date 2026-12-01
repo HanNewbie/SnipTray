@@ -34,6 +34,7 @@ struct AppState {
     overlay_screenshot: Mutex<Option<RgbImage>>,
     overlay_mode: Mutex<String>, // "region" or "scroll"
     preview_in_editor: AtomicBool,
+    tray_positioned: AtomicBool,
     panoramic_running: Arc<AtomicBool>,
     panoramic_stitcher: Arc<Mutex<Option<PanoramicStitcher>>>,
     panoramic_border_hwnd: Arc<AtomicIsize>,
@@ -47,15 +48,18 @@ fn toggle_tray_widget(app: &AppHandle) {
         let _ = tray_win.hide();
         return;
     }
-    let (screen_w, screen_h) =
-        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    let (w, h) = tray_win
-        .outer_size()
-        .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((500, 258));
-    let x = (screen_w - w - 16).max(10);
-    let y = (screen_h - h - 64).max(10);
-    let _ = tray_win.set_position(PhysicalPosition::new(x, y));
+    let state = app.state::<AppState>();
+    if !state.tray_positioned.swap(true, Ordering::SeqCst) {
+        let (screen_w, screen_h) =
+            unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let (w, h) = tray_win
+            .outer_size()
+            .map(|s| (s.width as i32, s.height as i32))
+            .unwrap_or((390, 200));
+        let x = (screen_w - w - 16).max(10);
+        let y = (screen_h - h - 64).max(10);
+        let _ = tray_win.set_position(PhysicalPosition::new(x, y));
+    }
     let _ = tray_win.show();
     let _ = tray_win.set_focus();
 }
@@ -541,6 +545,7 @@ fn main() {
             overlay_screenshot: Mutex::new(None),
             overlay_mode: Mutex::new("region".into()),
             preview_in_editor: AtomicBool::new(true),
+            tray_positioned: AtomicBool::new(false),
             panoramic_running: Arc::new(AtomicBool::new(false)),
             panoramic_stitcher: Arc::new(Mutex::new(None)),
             panoramic_border_hwnd: Arc::new(AtomicIsize::new(0)),

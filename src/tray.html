@@ -17,52 +17,53 @@
       width: 100%;
       height: 100%;
       border: 1px solid #2e3440;
-      border-radius: 10px;
+      border-radius: 9px;
       display: flex;
       flex-direction: column;
       background: #16181d;
     }
-    /* Title bar */
+    /* Title bar (draggable) */
     .titlebar {
-      height: 36px;
-      padding: 0 10px 0 12px;
+      height: 30px;
+      padding: 0 8px 0 10px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       border-bottom: 1px solid #232833;
-      cursor: move;
+      cursor: grab;
     }
+    .titlebar:active { cursor: grabbing; }
     .brand {
       display: flex;
       align-items: center;
-      gap: 8px;
-      font-size: 12.5px;
+      gap: 7px;
+      font-size: 11.5px;
       font-weight: 600;
       color: #e2e8f0;
     }
     .brand-icon {
-      width: 20px;
-      height: 20px;
-      border-radius: 5px;
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
       background: #f43f5e;
       display: grid;
       place-items: center;
-      font-size: 11px;
+      font-size: 10px;
       font-weight: 800;
       color: #fff;
     }
     .win-btns {
       display: flex;
-      gap: 4px;
+      gap: 3px;
     }
     .win-btn {
-      width: 26px;
-      height: 24px;
+      width: 22px;
+      height: 20px;
       border: none;
-      border-radius: 5px;
+      border-radius: 4px;
       background: transparent;
       color: #94a3b8;
-      font-size: 13px;
+      font-size: 11.5px;
       cursor: pointer;
       display: grid;
       place-items: center;
@@ -74,48 +75,48 @@
     .body {
       flex: 1;
       display: flex;
-      padding: 10px 12px 8px 8px;
-      gap: 10px;
+      padding: 8px 10px 6px 6px;
+      gap: 8px;
       min-height: 0;
     }
     /* Left mode tabs */
     .modes {
-      width: 78px;
+      width: 60px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 4px;
       justify-content: center;
     }
     .mode-btn {
       border: none;
       background: transparent;
       color: #cbd5e1;
-      border-radius: 8px;
-      padding: 7px 4px;
+      border-radius: 7px;
+      padding: 4px 2px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 4px;
+      gap: 2px;
       cursor: pointer;
-      font-size: 11.5px;
+      font-size: 10.5px;
       font-weight: 500;
       transition: background 0.12s;
     }
     .mode-btn:hover { background: #232833; }
     .mode-icon {
-      width: 30px;
-      height: 30px;
-      border-radius: 8px;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
       display: grid;
       place-items: center;
-      font-size: 16px;
+      font-size: 13px;
       background: transparent;
     }
     .mode-btn.active { color: #ffffff; font-weight: 600; }
     .mode-btn.active .mode-icon {
       background: #0ea5e9;
       color: #ffffff;
-      box-shadow: 0 2px 10px rgba(14, 165, 233, 0.4);
+      box-shadow: 0 2px 8px rgba(14, 165, 233, 0.4);
     }
 
     /* Center + Right panel */
@@ -123,33 +124,33 @@
       flex: 1;
       background: #22262e;
       border: 1px solid #2e3440;
-      border-radius: 10px;
-      padding: 12px 16px;
+      border-radius: 8px;
+      padding: 10px 12px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
+      gap: 10px;
     }
     .toggles {
       flex: 1;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 9px;
     }
     .toggle-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      font-size: 13px;
+      gap: 8px;
+      font-size: 11.5px;
       color: #e2e8f0;
       cursor: pointer;
     }
     /* Toggle switch */
     .switch {
       position: relative;
-      width: 40px;
-      height: 22px;
+      width: 32px;
+      height: 18px;
       flex-shrink: 0;
     }
     .switch input {
@@ -168,8 +169,8 @@
     .slider::before {
       content: "";
       position: absolute;
-      width: 16px;
-      height: 16px;
+      width: 12px;
+      height: 12px;
       left: 3px;
       top: 3px;
       background: #ffffff;
@@ -180,7 +181,7 @@
       background: #0ea5e9;
     }
     .switch input:checked + .slider::before {
-      transform: translateX(18px);
+      transform: translateX(14px);
     }
 
     /* Big Capture button */
@@ -188,18 +189,18 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 8px;
+      gap: 5px;
     }
     .btn-capture {
-      width: 90px;
-      height: 90px;
+      width: 68px;
+      height: 68px;
       border-radius: 50%;
-      border: 3px solid #991b1b;
+      border: 2.5px solid #991b1b;
       background: radial-gradient(circle at 35% 30%, #ef4444, #dc2626 68%, #b91c1c);
       color: #ffffff;
-      font: 700 15px "Segoe UI", sans-serif;
+      font: 700 13px "Segoe UI", sans-serif;
       cursor: pointer;
-      box-shadow: 0 6px 18px rgba(220, 38, 38, 0.45);
+      box-shadow: 0 4px 14px rgba(220, 38, 38, 0.45);
       transition: transform 0.1s, filter 0.15s;
     }
     .btn-capture:hover { filter: brightness(1.08); }
@@ -209,14 +210,14 @@
       cursor: wait;
     }
     .capture-sub {
-      font-size: 11px;
+      font-size: 10px;
       color: #94a3b8;
     }
 
     /* Footer */
     .footer {
-      height: 36px;
-      padding: 0 12px;
+      height: 30px;
+      padding: 0 10px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -226,13 +227,13 @@
       border: none;
       background: transparent;
       color: #cbd5e1;
-      font: 500 12px "Segoe UI", sans-serif;
+      font: 500 11px "Segoe UI", sans-serif;
       cursor: pointer;
-      padding: 4px 8px;
-      border-radius: 6px;
+      padding: 3px 7px;
+      border-radius: 5px;
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
     }
     .foot-btn:hover { background: #232833; color: #ffffff; }
     .foot-btn.quit { color: #94a3b8; }
@@ -241,10 +242,10 @@
 </head>
 <body>
   <div class="shell">
-    <div class="titlebar" data-tauri-drag-region>
+    <div id="titlebar" class="titlebar" data-tauri-drag-region>
       <div class="brand" data-tauri-drag-region>
-        <span class="brand-icon">S</span>
-        <span>SnipTray Quick Capture</span>
+        <span class="brand-icon" data-tauri-drag-region>S</span>
+        <span data-tauri-drag-region>SnipTray Quick Capture</span>
       </div>
       <div class="win-btns">
         <button id="btn-hide" class="win-btn" title="Hide to Tray">—</button>
@@ -300,14 +301,22 @@
       </div>
     </div>
 
-    <div class="footer">
-      <button id="btn-quit" class="foot-btn quit" title="Exit SnipTray completely">⏻ Quit SnipTray</button>
-      <button id="btn-editor" class="foot-btn">✎ Open SnipTray Editor</button>
+    <div class="footer" data-tauri-drag-region>
+      <button id="btn-quit" class="foot-btn quit" title="Exit SnipTray completely">⏻ Quit</button>
+      <button id="btn-editor" class="foot-btn">✎ Open Editor</button>
     </div>
   </div>
 
   <script>
     const { invoke } = window.__TAURI__.core;
+    const { getCurrentWindow } = window.__TAURI__.window;
+
+    // Allow dragging from titlebar (and footer empty space) smoothly
+    document.getElementById("titlebar").addEventListener("mousedown", (e) => {
+      if (e.button === 0 && !e.target.closest("button")) {
+        getCurrentWindow().startDragging();
+      }
+    });
 
     let selectedMode = localStorage.getItem("sniptray_quick_mode") || "region";
     const chkPreview = document.getElementById("chk-preview");

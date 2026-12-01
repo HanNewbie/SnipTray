@@ -55,7 +55,7 @@ fn toggle_tray_widget(app: &AppHandle) {
         let (w, h) = tray_win
             .outer_size()
             .map(|s| (s.width as i32, s.height as i32))
-            .unwrap_or((390, 200));
+            .unwrap_or((380, 184));
         let x = (screen_w - w - 16).max(10);
         let y = (screen_h - h - 64).max(10);
         let _ = tray_win.set_position(PhysicalPosition::new(x, y));

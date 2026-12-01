@@ -42,15 +42,17 @@
       color: #e2e8f0;
     }
     .brand-icon {
-      width: 16px;
-      height: 16px;
+      width: 20px;
+      height: 18px;
       border-radius: 4px;
-      background: #f43f5e;
+      background: linear-gradient(145deg, #222834, #0d1017);
+      border: 1px solid #475569;
       display: grid;
       place-items: center;
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 800;
-      color: #fff;
+      letter-spacing: -0.03em;
+      color: #f1f5f9;
     }
     .win-btns {
       display: flex;
@@ -75,16 +77,16 @@
     .body {
       flex: 1;
       display: flex;
-      padding: 8px 10px 6px 6px;
+      padding: 7px 10px 6px 6px;
       gap: 8px;
       min-height: 0;
     }
     /* Left mode tabs */
     .modes {
-      width: 60px;
+      width: 58px;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 3px;
       justify-content: center;
     }
     .mode-btn {
@@ -92,24 +94,24 @@
       background: transparent;
       color: #cbd5e1;
       border-radius: 7px;
-      padding: 4px 2px;
+      padding: 3px 2px;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 2px;
       cursor: pointer;
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 500;
       transition: background 0.12s;
     }
     .mode-btn:hover { background: #232833; }
     .mode-icon {
-      width: 24px;
-      height: 24px;
+      width: 22px;
+      height: 22px;
       border-radius: 6px;
       display: grid;
       place-items: center;
-      font-size: 13px;
+      font-size: 12.5px;
       background: transparent;
     }
     .mode-btn.active { color: #ffffff; font-weight: 600; }
@@ -129,13 +131,13 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
     }
     .toggles {
       flex: 1;
       display: flex;
       flex-direction: column;
-      gap: 9px;
+      gap: 12px;
     }
     .toggle-row {
       display: flex;
@@ -192,13 +194,13 @@
       gap: 5px;
     }
     .btn-capture {
-      width: 68px;
-      height: 68px;
+      width: 66px;
+      height: 66px;
       border-radius: 50%;
       border: 2.5px solid #991b1b;
       background: radial-gradient(circle at 35% 30%, #ef4444, #dc2626 68%, #b91c1c);
       color: #ffffff;
-      font: 700 13px "Segoe UI", sans-serif;
+      font: 700 12.5px "Segoe UI", sans-serif;
       cursor: pointer;
       box-shadow: 0 4px 14px rgba(220, 38, 38, 0.45);
       transition: transform 0.1s, filter 0.15s;
@@ -216,7 +218,7 @@
 
     /* Footer */
     .footer {
-      height: 30px;
+      height: 28px;
       padding: 0 10px;
       display: flex;
       align-items: center;
@@ -244,7 +246,7 @@
   <div class="shell">
     <div id="titlebar" class="titlebar" data-tauri-drag-region>
       <div class="brand" data-tauri-drag-region>
-        <span class="brand-icon" data-tauri-drag-region>S</span>
+        <span class="brand-icon" data-tauri-drag-region>ST</span>
         <span data-tauri-drag-region>SnipTray Quick Capture</span>
       </div>
       <div class="win-btns">
@@ -285,13 +287,6 @@
               <span class="slider"></span>
             </span>
           </label>
-          <label class="toggle-row">
-            <span>5 Second Delay</span>
-            <span class="switch">
-              <input type="checkbox" id="chk-delay" />
-              <span class="slider"></span>
-            </span>
-          </label>
         </div>
 
         <div class="capture-col">
@@ -311,7 +306,6 @@
     const { invoke } = window.__TAURI__.core;
     const { getCurrentWindow } = window.__TAURI__.window;
 
-    // Allow dragging from titlebar (and footer empty space) smoothly
     document.getElementById("titlebar").addEventListener("mousedown", (e) => {
       if (e.button === 0 && !e.target.closest("button")) {
         getCurrentWindow().startDragging();
@@ -321,7 +315,6 @@
     let selectedMode = localStorage.getItem("sniptray_quick_mode") || "region";
     const chkPreview = document.getElementById("chk-preview");
     const chkCopy = document.getElementById("chk-copy");
-    const chkDelay = document.getElementById("chk-delay");
     const btnCapture = document.getElementById("btn-capture");
     const captureSub = document.getElementById("capture-sub");
 
@@ -333,7 +326,6 @@
 
     chkPreview.checked = localStorage.getItem("sniptray_preview_editor") !== "0";
     chkCopy.checked = localStorage.getItem("sniptray_auto_copy") !== "0";
-    chkDelay.checked = localStorage.getItem("sniptray_delay_5s") === "1";
 
     function syncModeUI() {
       document.querySelectorAll(".mode-btn").forEach((btn) => {
@@ -357,9 +349,6 @@
     chkCopy.addEventListener("change", () => {
       localStorage.setItem("sniptray_auto_copy", chkCopy.checked ? "1" : "0");
     });
-    chkDelay.addEventListener("change", () => {
-      localStorage.setItem("sniptray_delay_5s", chkDelay.checked ? "1" : "0");
-    });
 
     document.getElementById("btn-hide").addEventListener("click", () => invoke("hide_tray_widget_cmd"));
     document.getElementById("btn-close").addEventListener("click", () => invoke("hide_tray_widget_cmd"));
@@ -369,20 +358,12 @@
     btnCapture.addEventListener("click", async () => {
       btnCapture.disabled = true;
       try {
-        if (chkDelay.checked) {
-          for (let sec = 5; sec >= 1; sec--) {
-            btnCapture.textContent = `${sec}s`;
-            await new Promise((r) => setTimeout(r, 1000));
-          }
-          btnCapture.textContent = "Capture";
-        }
         await invoke("quick_capture_cmd", {
           mode: selectedMode,
           autoCopy: chkCopy.checked,
           previewInEditor: chkPreview.checked,
         });
       } finally {
-        btnCapture.textContent = "Capture";
         btnCapture.disabled = false;
       }
     });

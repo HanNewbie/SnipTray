@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default capability for SnipTray windows","local":true,"windows":["main","overlay","panoramic"],"permissions":["core:default","core:event:default","core:window:default"]}}
+{"default":{"identifier":"default","description":"Default capability for SnipTray windows","local":true,"windows":["main","overlay","panoramic","tray"],"permissions":["core:default","core:event:default","core:window:default"]}}

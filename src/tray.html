@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>SnipTray Quick Capture</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #16181d;
+      color: #f1f5f9;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      overflow: hidden;
+    }
+    .shell {
+      width: 100%;
+      height: 100%;
+      border: 1px solid #2e3440;
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      background: #16181d;
+    }
+    /* Title bar */
+    .titlebar {
+      height: 36px;
+      padding: 0 10px 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #232833;
+      cursor: move;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #e2e8f0;
+    }
+    .brand-icon {
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      background: #f43f5e;
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      font-weight: 800;
+      color: #fff;
+    }
+    .win-btns {
+      display: flex;
+      gap: 4px;
+    }
+    .win-btn {
+      width: 26px;
+      height: 24px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: #94a3b8;
+      font-size: 13px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+    }
+    .win-btn:hover { background: #262c38; color: #f8fafc; }
+    .win-btn.close:hover { background: #e11d48; color: #fff; }
+
+    /* Main content */
+    .body {
+      flex: 1;
+      display: flex;
+      padding: 10px 12px 8px 8px;
+      gap: 10px;
+      min-height: 0;
+    }
+    /* Left mode tabs */
+    .modes {
+      width: 78px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      justify-content: center;
+    }
+    .mode-btn {
+      border: none;
+      background: transparent;
+      color: #cbd5e1;
+      border-radius: 8px;
+      padding: 7px 4px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      font-size: 11.5px;
+      font-weight: 500;
+      transition: background 0.12s;
+    }
+    .mode-btn:hover { background: #232833; }
+    .mode-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      font-size: 16px;
+      background: transparent;
+    }
+    .mode-btn.active { color: #ffffff; font-weight: 600; }
+    .mode-btn.active .mode-icon {
+      background: #0ea5e9;
+      color: #ffffff;
+      box-shadow: 0 2px 10px rgba(14, 165, 233, 0.4);
+    }
+
+    /* Center + Right panel */
+    .panel {
+      flex: 1;
+      background: #22262e;
+      border: 1px solid #2e3440;
+      border-radius: 10px;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .toggles {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13px;
+      color: #e2e8f0;
+      cursor: pointer;
+    }
+    /* Toggle switch */
+    .switch {
+      position: relative;
+      width: 40px;
+      height: 22px;
+      flex-shrink: 0;
+    }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: #64748b;
+      border-radius: 999px;
+      transition: 0.16s;
+      cursor: pointer;
+    }
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      left: 3px;
+      top: 3px;
+      background: #ffffff;
+      border-radius: 50%;
+      transition: 0.16s;
+    }
+    .switch input:checked + .slider {
+      background: #0ea5e9;
+    }
+    .switch input:checked + .slider::before {
+      transform: translateX(18px);
+    }
+
+    /* Big Capture button */
+    .capture-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-capture {
+      width: 90px;
+      height: 90px;
+      border-radius: 50%;
+      border: 3px solid #991b1b;
+      background: radial-gradient(circle at 35% 30%, #ef4444, #dc2626 68%, #b91c1c);
+      color: #ffffff;
+      font: 700 15px "Segoe UI", sans-serif;
+      cursor: pointer;
+      box-shadow: 0 6px 18px rgba(220, 38, 38, 0.45);
+      transition: transform 0.1s, filter 0.15s;
+    }
+    .btn-capture:hover { filter: brightness(1.08); }
+    .btn-capture:active { transform: scale(0.95); }
+    .btn-capture:disabled {
+      opacity: 0.85;
+      cursor: wait;
+    }
+    .capture-sub {
+      font-size: 11px;
+      color: #94a3b8;
+    }
+
+    /* Footer */
+    .footer {
+      height: 36px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-top: 1px solid #232833;
+    }
+    .foot-btn {
+      border: none;
+      background: transparent;
+      color: #cbd5e1;
+      font: 500 12px "Segoe UI", sans-serif;
+      cursor: pointer;
+      padding: 4px 8px;
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .foot-btn:hover { background: #232833; color: #ffffff; }
+    .foot-btn.quit { color: #94a3b8; }
+    .foot-btn.quit:hover { color: #fda4af; background: rgba(244, 63, 94, 0.12); }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="titlebar" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>
+        <span class="brand-icon">S</span>
+        <span>SnipTray Quick Capture</span>
+      </div>
+      <div class="win-btns">
+        <button id="btn-hide" class="win-btn" title="Hide to Tray">—</button>
+        <button id="btn-close" class="win-btn close" title="Hide to Tray">✕</button>
+      </div>
+    </div>
+
+    <div class="body">
+      <div class="modes">
+        <button class="mode-btn active" data-mode="region" title="Drag to select region">
+          <span class="mode-icon">✂</span>
+          <span>Region</span>
+        </button>
+        <button class="mode-btn" data-mode="scroll" title="Panoramic scroll capture">
+          <span class="mode-icon">↕</span>
+          <span>Scroll</span>
+        </button>
+        <button class="mode-btn" data-mode="fullscreen" title="Capture full monitor">
+          <span class="mode-icon">🖥</span>
+          <span>Full</span>
+        </button>
+      </div>
+
+      <div class="panel">
+        <div class="toggles">
+          <label class="toggle-row">
+            <span>Preview in Editor</span>
+            <span class="switch">
+              <input type="checkbox" id="chk-preview" checked />
+              <span class="slider"></span>
+            </span>
+          </label>
+          <label class="toggle-row">
+            <span>Copy to Clipboard</span>
+            <span class="switch">
+              <input type="checkbox" id="chk-copy" checked />
+              <span class="slider"></span>
+            </span>
+          </label>
+          <label class="toggle-row">
+            <span>5 Second Delay</span>
+            <span class="switch">
+              <input type="checkbox" id="chk-delay" />
+              <span class="slider"></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="capture-col">
+          <button id="btn-capture" class="btn-capture">Capture</button>
+          <span id="capture-sub" class="capture-sub">Region Mode</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <button id="btn-quit" class="foot-btn quit" title="Exit SnipTray completely">⏻ Quit SnipTray</button>
+      <button id="btn-editor" class="foot-btn">✎ Open SnipTray Editor</button>
+    </div>
+  </div>
+
+  <script>
+    const { invoke } = window.__TAURI__.core;
+
+    let selectedMode = localStorage.getItem("sniptray_quick_mode") || "region";
+    const chkPreview = document.getElementById("chk-preview");
+    const chkCopy = document.getElementById("chk-copy");
+    const chkDelay = document.getElementById("chk-delay");
+    const btnCapture = document.getElementById("btn-capture");
+    const captureSub = document.getElementById("capture-sub");
+
+    const MODE_LABELS = {
+      region: "Region Mode",
+      scroll: "Scroll Mode",
+      fullscreen: "Fullscreen Mode",
+    };
+
+    chkPreview.checked = localStorage.getItem("sniptray_preview_editor") !== "0";
+    chkCopy.checked = localStorage.getItem("sniptray_auto_copy") !== "0";
+    chkDelay.checked = localStorage.getItem("sniptray_delay_5s") === "1";
+
+    function syncModeUI() {
+      document.querySelectorAll(".mode-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.mode === selectedMode);
+      });
+      captureSub.textContent = MODE_LABELS[selectedMode] || "Region Mode";
+    }
+    syncModeUI();
+
+    document.querySelectorAll(".mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedMode = btn.dataset.mode;
+        localStorage.setItem("sniptray_quick_mode", selectedMode);
+        syncModeUI();
+      });
+    });
+
+    chkPreview.addEventListener("change", () => {
+      localStorage.setItem("sniptray_preview_editor", chkPreview.checked ? "1" : "0");
+    });
+    chkCopy.addEventListener("change", () => {
+      localStorage.setItem("sniptray_auto_copy", chkCopy.checked ? "1" : "0");
+    });
+    chkDelay.addEventListener("change", () => {
+      localStorage.setItem("sniptray_delay_5s", chkDelay.checked ? "1" : "0");
+    });
+
+    document.getElementById("btn-hide").addEventListener("click", () => invoke("hide_tray_widget_cmd"));
+    document.getElementById("btn-close").addEventListener("click", () => invoke("hide_tray_widget_cmd"));
+    document.getElementById("btn-editor").addEventListener("click", () => invoke("open_editor_cmd"));
+    document.getElementById("btn-quit").addEventListener("click", () => invoke("quit_app_cmd"));
+
+    btnCapture.addEventListener("click", async () => {
+      btnCapture.disabled = true;
+      try {
+        if (chkDelay.checked) {
+          for (let sec = 5; sec >= 1; sec--) {
+            btnCapture.textContent = `${sec}s`;
+            await new Promise((r) => setTimeout(r, 1000));
+          }
+          btnCapture.textContent = "Capture";
+        }
+        await invoke("quick_capture_cmd", {
+          mode: selectedMode,
+          autoCopy: chkCopy.checked,
+          previewInEditor: chkPreview.checked,
+        });
+      } finally {
+        btnCapture.textContent = "Capture";
+        btnCapture.disabled = false;
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") invoke("hide_tray_widget_cmd");
+    });
+  </script>
+</body>
+</html>

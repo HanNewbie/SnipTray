@@ -33,6 +33,19 @@
         "skipTaskbar": true,
         "visible": false,
         "backgroundColor": "#111827"
+      },
+      {
+        "label": "tray",
+        "title": "SnipTray Quick Capture",
+        "url": "tray.html",
+        "width": 500,
+        "height": 258,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "backgroundColor": "#16181D"
       }
     ],
     "security": {

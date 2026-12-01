@@ -19,6 +19,8 @@ use storage::{
     clear_all_captures, decode_data_url_to_rgb, delete_if_inside_captures, encode_png_data_url,
     list_recent_captures, save_capture_to_tray, CaptureItem,
 };
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
@@ -31,9 +33,42 @@ struct AppState {
     captures_dir: PathBuf,
     overlay_screenshot: Mutex<Option<RgbImage>>,
     overlay_mode: Mutex<String>, // "region" or "scroll"
+    preview_in_editor: AtomicBool,
     panoramic_running: Arc<AtomicBool>,
     panoramic_stitcher: Arc<Mutex<Option<PanoramicStitcher>>>,
     panoramic_border_hwnd: Arc<AtomicIsize>,
+}
+
+fn toggle_tray_widget(app: &AppHandle) {
+    let Some(tray_win) = app.get_webview_window("tray") else {
+        return;
+    };
+    if tray_win.is_visible().unwrap_or(false) {
+        let _ = tray_win.hide();
+        return;
+    }
+    let (screen_w, screen_h) =
+        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let (w, h) = tray_win
+        .outer_size()
+        .map(|s| (s.width as i32, s.height as i32))
+        .unwrap_or((500, 258));
+    let x = (screen_w - w - 16).max(10);
+    let y = (screen_h - h - 64).max(10);
+    let _ = tray_win.set_position(PhysicalPosition::new(x, y));
+    let _ = tray_win.show();
+    let _ = tray_win.set_focus();
+}
+
+fn show_main_editor(app: &AppHandle) {
+    if let Some(tray_win) = app.get_webview_window("tray") {
+        let _ = tray_win.hide();
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,13 +187,70 @@ async fn capture_fullscreen_cmd(
 }
 
 #[tauri::command]
-async fn start_overlay_cmd(
+async fn hide_tray_widget_cmd(app: AppHandle) -> Result<(), String> {
+    if let Some(tray_win) = app.get_webview_window("tray") {
+        let _ = tray_win.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_editor_cmd(app: AppHandle) -> Result<(), String> {
+    show_main_editor(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn quit_app_cmd(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.panoramic_running.store(false, Ordering::SeqCst);
+    close_panoramic_border(&state.panoramic_border_hwnd);
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+async fn quick_capture_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
+    mode: String,
+    auto_copy: bool,
+    preview_in_editor: bool,
+) -> Result<(), String> {
+    state
+        .preview_in_editor
+        .store(preview_in_editor, Ordering::SeqCst);
+    if let Some(tray_win) = app.get_webview_window("tray") {
+        let _ = tray_win.hide();
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.hide();
+    }
+    if mode == "fullscreen" {
+        std::thread::sleep(Duration::from_millis(220));
+        let img = capture_fullscreen()?;
+        if auto_copy {
+            let _ = copy_image_to_clipboard(&img);
+        }
+        let item = save_capture_to_tray(&state.captures_dir, &img)?;
+        let _ = app.emit("capture-ready", item);
+        if preview_in_editor {
+            show_main_editor(&app);
+        }
+        return Ok(());
+    }
+    launch_overlay(&app, &state, mode)
+}
+
+fn launch_overlay(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
     mode: String,
 ) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("overlay") {
         let _ = existing.close();
+    }
+    if let Some(tray_win) = app.get_webview_window("tray") {
+        let _ = tray_win.hide();
     }
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.hide();
@@ -170,7 +262,7 @@ async fn start_overlay_cmd(
     *state.overlay_mode.lock().unwrap() = mode;
 
     // Create frameless fullscreen overlay window covering primary monitor
-    let win = WebviewWindowBuilder::new(&app, "overlay", WebviewUrl::App("overlay.html".into()))
+    let win = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
         .title("SnipTray Overlay")
         .decorations(false)
         .always_on_top(true)
@@ -183,6 +275,16 @@ async fn start_overlay_cmd(
         .map_err(|e| format!("Failed creating overlay window: {e}"))?;
     let _ = win.set_focus();
     Ok(())
+}
+
+#[tauri::command]
+async fn start_overlay_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<(), String> {
+    state.preview_in_editor.store(true, Ordering::SeqCst);
+    launch_overlay(&app, &state, mode)
 }
 
 #[tauri::command]
@@ -272,9 +374,8 @@ async fn finish_overlay_selection_cmd(
         let _ = copy_image_to_clipboard(&cropped);
     }
     let item = save_capture_to_tray(&state.captures_dir, &cropped)?;
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.show();
-        let _ = main_win.set_focus();
+    if state.preview_in_editor.load(Ordering::SeqCst) {
+        show_main_editor(&app);
     }
     let _ = app.emit("capture-ready", item);
     Ok(())
@@ -394,9 +495,8 @@ async fn stop_panoramic_cmd(
         guard.take().map(|st| st.build_image())
     };
 
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.show();
-        let _ = main_win.set_focus();
+    if state.preview_in_editor.load(Ordering::SeqCst) {
+        show_main_editor(&app);
     }
 
     if let Some(img) = stitched {
@@ -440,31 +540,89 @@ fn main() {
             captures_dir,
             overlay_screenshot: Mutex::new(None),
             overlay_mode: Mutex::new("region".into()),
+            preview_in_editor: AtomicBool::new(true),
             panoramic_running: Arc::new(AtomicBool::new(false)),
             panoramic_stitcher: Arc::new(Mutex::new(None)),
             panoramic_border_hwnd: Arc::new(AtomicIsize::new(0)),
+        })
+        .setup(|app| {
+            let item_widget = MenuItem::with_id(
+                app,
+                "tray_widget",
+                "Quick Capture Widget",
+                true,
+                None::<&str>,
+            )?;
+            let item_editor = MenuItem::with_id(
+                app,
+                "tray_editor",
+                "Open SnipTray Editor",
+                true,
+                None::<&str>,
+            )?;
+            let item_quit =
+                MenuItem::with_id(app, "tray_quit", "Quit SnipTray", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&item_widget, &item_editor, &item_quit])?;
+
+            let mut builder = TrayIconBuilder::with_id("sniptray-tray")
+                .menu(&menu)
+                .tooltip("SnipTray — Click for Quick Capture")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray_widget" => toggle_tray_widget(app),
+                    "tray_editor" => show_main_editor(app),
+                    "tray_quit" => {
+                        let state = app.state::<AppState>();
+                        state.panoramic_running.store(false, Ordering::SeqCst);
+                        close_panoramic_border(&state.panoramic_border_hwnd);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        toggle_tray_widget(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                builder = builder.icon(icon.clone());
+            }
+            let _tray = builder.build(app)?;
+            Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
                 let state = app.state::<AppState>();
-                if window.label() == "panoramic" {
-                    // Keep the pre-created HUD alive and restore the main window cleanly
-                    api.prevent_close();
-                    state.panoramic_running.store(false, Ordering::SeqCst);
-                    close_panoramic_border(&state.panoramic_border_hwnd);
-                    *state.panoramic_stitcher.lock().unwrap() = None;
-                    let _ = window.hide();
-                    if let Some(main_win) = app.get_webview_window("main") {
-                        let _ = main_win.show();
-                        let _ = main_win.set_focus();
+                match window.label() {
+                    "panoramic" => {
+                        // Keep the pre-created HUD alive and restore the main window cleanly
+                        api.prevent_close();
+                        state.panoramic_running.store(false, Ordering::SeqCst);
+                        close_panoramic_border(&state.panoramic_border_hwnd);
+                        *state.panoramic_stitcher.lock().unwrap() = None;
+                        let _ = window.hide();
+                        if state.preview_in_editor.load(Ordering::SeqCst) {
+                            show_main_editor(app);
+                        }
+                        let _ = app.emit("capture-cancelled", ());
                     }
-                    let _ = app.emit("capture-cancelled", ());
-                } else if window.label() == "main" {
-                    // Ensure hidden panoramic HUD / border don't keep the process alive on exit
-                    state.panoramic_running.store(false, Ordering::SeqCst);
-                    close_panoramic_border(&state.panoramic_border_hwnd);
-                    app.exit(0);
+                    "tray" => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    "main" => {
+                        // Minimize to Windows System Tray instead of exiting
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    _ => {}
                 }
             }
         })
@@ -476,6 +634,10 @@ fn main() {
             save_image_cmd,
             open_image_cmd,
             capture_fullscreen_cmd,
+            hide_tray_widget_cmd,
+            open_editor_cmd,
+            quit_app_cmd,
+            quick_capture_cmd,
             start_overlay_cmd,
             get_overlay_data_cmd,
             cancel_overlay_cmd,

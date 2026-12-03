@@ -1,95 +1,75 @@
 # SnipTray
 
-Fast, lightweight Windows screen capture, panoramic scroll capture, and annotation editor built with **Tauri v2 + Rust**.
+Fast, lightweight Windows screen capture & annotation editor — **Tauri v2 + Rust**.
 
 ## Features
-- **Region Capture** — drag to select any screen area with live pixel dimensions.
-- **Panoramic Scroll Capture** — Snagit-style manual vertical scrolling stitcher with a click-through selection outline, sticky header/footer removal, a real-time HUD, and a "scroll too fast" warning that lets you scroll back and recover without gaps.
-- **Fullscreen Capture** — instant full monitor capture.
-- **System Tray & Quick Capture Widget** — closing the editor minimizes SnipTray to the Windows system tray; click the tray icon for a compact, draggable Quick Capture panel (mode selector, Preview in Editor toggle, Auto-Copy toggle, and Capture button).
-- **Annotation Editor** — Arrow, Rectangle, Ellipse, Line, Freehand Pen, Highlighter, Text, Step Numbers, Blur/Redact, and Crop with Undo/Redo, Zoom, and a Recent Captures tray.
-- **Drag & Drop** — drop a PNG, JPEG, BMP, or WebP image onto the editor to open it.
-- **Fast startup** — the recent-captures tray uses lightweight thumbnails; full-resolution images are loaded only when selected.
-- **Remembers your setup** — tool, color, stroke width, quick-capture mode, and toggle preferences persist between sessions.
- - **Protected against freezes** — heavy work (PNG encode/decode, clipboard, stitching) runs on Tauri's blocking pool; native file dialogs are parented to the editor so they never hide behind it; an overlay watchdog restores the main window if the capture UI stalls; a hard limit on stitched panorama height prevents GPU memory exhaustion.
+- **Region Capture** — drag to select any screen area (live pixel dimensions)
+- **Panoramic Scroll Capture** — Snagit-style vertical stitching with click-through outline, sticky header/footer removal, real-time HUD, "scroll too fast" warning with auto-recovery, and 28k px safety cap
+- **Fullscreen Capture** — one-click full monitor grab
+- **System Tray + Quick Capture Widget** — editor minimizes to tray; tray icon opens a compact, draggable panel (mode, preview toggle, auto-copy, capture button)
+- **Annotation Editor** — Arrow, Rect, Ellipse, Line, Pen, Highlighter, Text, Step Numbers, Blur/Redact, Crop — with Undo/Redo, Zoom, Recent Captures tray
+- **Drag & Drop** — drop PNG, JPEG, BMP, WebP to open
+- **Instant startup** — tray shows thumbnails; full-res loads only on selection
+- **Persisted preferences** — tool, color, stroke, mode, toggles survive restarts
+- **Freeze-proof** — heavy work on blocking pool; dialogs parented to editor; overlay watchdog; panorama height capped
 
-## Keyboard shortcuts
-
-| Shortcut | Action |
-| --- | --- |
-| `A` `R` `E` `L` `P` `H` `T` `S` `B` `C` | Arrow, Rectangle, Ellipse, Line, Pen, Highlighter, Text, Step, Blur, Crop |
-| `Ctrl+C` | Copy the annotated image to the clipboard |
-| `Ctrl+S` | Save as PNG or JPEG |
-| `Ctrl+O` | Open an existing image |
+## Shortcuts
+| Key | Action |
+|-----|--------|
+| `A` `R` `E` `L` `P` `H` `T` `S` `B` `C` | Arrow, Rect, Ellipse, Line, Pen, Highlighter, Text, Step, Blur, Crop |
+| `Ctrl+C` | Copy annotated image |
+| `Ctrl+S` | Save as PNG/JPEG |
+| `Ctrl+O` | Open image |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
-| `Ctrl+0` | Fit image to the window |
-| `Ctrl++` / `Ctrl+-` | Zoom in / out (or `Ctrl` + mouse wheel) |
-| `Esc` | Cancel the current selection or close the text dialog |
+| `Ctrl+0` | Fit to window |
+| `Ctrl++` / `Ctrl+-` | Zoom in / out (or `Ctrl`+wheel) |
+| `Esc` | Cancel selection / close text dialog |
 
-## Where captures are stored
-SnipTray writes captures to the per-user application data folder:
-
+## Capture storage
 ```
 %LOCALAPPDATA%\com.sniptray.app\captures
 ```
+Old captures next to the exe migrate once on first launch. Tray deletions only affect files inside this managed library.
 
-Captures created by older versions next to the executable are migrated automatically on first launch. Deleting a recent item from the tray only removes files inside that managed capture library; images opened from other locations are left untouched.
+## Scroll tips
+1. Select area → press **Stop** when done
+2. Scroll **slowly** (30–50% overlap)
+3. Amber `⚠ Too fast` → scroll back a bit, continue slowly (auto-recovers)
+4. `⚠ Maximum length reached` → press **Stop** to finalize (28k px cap)
 
-## Scroll capture tips
-1. Select the area you want to capture and press **Stop** when finished.
-2. Scroll **slowly** so consecutive frames still overlap (roughly 30–50%).
-3. If the HUD border turns **amber** and shows `⚠ Too fast`, scroll back a little, then continue slowly. The stitcher keeps the last good frame so the panorama can recover without a gap.
-4. If the HUD shows `⚠ Maximum length reached — press Stop to save`, the panorama hit the safety ceiling (~28,000 px tall). Press **Stop** to finalize; further scrolling is ignored.
-
-## Download (Windows Users)
-Download the latest installer (`.msi` / `-setup.exe`) or portable `sniptray.exe` from the **[GitHub Releases](https://github.com/HanNewbie/SnipTray/releases)** page.
+## Download
+Latest `.msi` / `-setup.exe` / portable `sniptray.exe` at **[GitHub Releases](https://github.com/HanNewbie/SnipTray/releases)**.
 
 ## Development
-### Prerequisites
-- [Node.js](https://nodejs.org/) (v18+)
-- [Rust & Cargo](https://rustup.rs/) + MSVC Build Tools (Windows)
-- WebView2 (included with current Windows 10/11 builds)
-
-### Run locally
 ```bash
+# Prereqs: Node 18+, Rust + MSVC Build Tools, WebView2 (Win10/11)
 npm install
-npm run dev
+npm run dev          # dev server
+npm run check        # JS syntax
+npm test             # Rust tests (stitcher, clipboard, storage, path safety)
+npm run build        # installer + binaries in src-tauri/target/release/
 ```
 
-### Checks
+## Project layout
+```
+src/                    Webview UI (editor, overlay, panoramic HUD, tray)
+src-tauri/src/
+  capture.rs            GDI capture + panoramic stitcher
+  clipboard.rs          Native CF_DIB clipboard
+  storage.rs            Library, thumbnails, safe loading
+  border.rs             Click-through outline
+  main.rs               Commands, tray, window lifecycle
+```
+Plain HTML/CSS/JS (no bundler). Strict CSP. Scripts in external files.
+
+## Release
 ```bash
-npm run check   # JavaScript syntax checks
-npm test        # Rust unit tests (stitcher, clipboard, storage, path safety)
+git tag v1.1.0 && git push origin v1.1.0
 ```
-
-### Build installer & release binary
-```bash
-npm run build
-```
-The release binary and installers are generated in `src-tauri/target/release/` and `src-tauri/target/release/bundle/`.
-
-### Project layout
-```
-src/                  Webview UI (editor, overlay, panoramic HUD, tray widget)
-src-tauri/src/        Rust backend
-  capture.rs          GDI screen capture + panoramic stitcher
-  clipboard.rs        Native CF_DIB clipboard writer
-  storage.rs          Capture library, thumbnails, safe file loading
-  border.rs           Click-through panoramic selection outline
-  main.rs             Tauri commands, tray integration, window lifecycle
-```
-
-The frontend is plain HTML/CSS/JS loaded directly by Tauri, with no bundler step. A strict Content Security Policy is enabled and window scripts are kept in external files.
-
-## Creating a Public Release
-Push a version tag (e.g. `v1.1.0`) to trigger GitHub Actions to build and publish the Windows installers automatically:
-```bash
-git tag v1.1.0
-git push origin v1.1.0
-```
+GitHub Actions builds & publishes Windows installers automatically.
 
 ## Troubleshooting
-- **Capture fails or the overlay is missing** — make sure the app is not running elevated while the target window is not, and check that WebView2 is installed.
-- **Build fails with missing `link.exe`** — install the Visual Studio C++ Build Tools (`install_msvc_build_tools.bat` is a helper).
-- **Recent captures are empty after upgrading** — existing files should migrate automatically; if not, copy images into the folder listed above.
- - **App appears frozen after a capture** — a stuck native dialog or a renderer crash can leave the UI unresponsive; reload the editor (Ctrl+R in dev, or close/reopen the app). The new watchdog and dialog parenting should prevent most cases.
+- **Overlay missing / capture fails** — don't run elevated if target isn't; ensure WebView2 installed
+- **`link.exe` missing** — install VS C++ Build Tools (`install_msvc_build_tools.bat` helps)
+- **Empty recent after upgrade** — auto-migration runs once; copy files manually if needed
+- **UI freezes** — watchdog + dialog parenting prevent most cases; Ctrl+R (dev) or reopen app

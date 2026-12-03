@@ -342,10 +342,53 @@ struct MatchBuffers {
     active2: Vec<usize>,
 }
 
-fn prepare_match_buffers(prev: &RgbImage, next: &RgbImage) -> Option<MatchBuffers> {
+enum MatchPrep {
+    Invalid,
+    NoChange,
+    Ready(MatchBuffers),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollDetection {
+    NoChange,
+    Invalid,
+    NoMatch,
+    Delta(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignedScrollDetection {
+    NoChange,
+    Invalid,
+    NoMatch,
+    Delta(i32),
+}
+
+/// Result of feeding one captured frame to the panoramic stitcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameOutcome {
+    /// New content was appended to the panorama.
+    Advanced,
+    /// Nothing new (no scroll, tiny movement, or scrolling back over known content).
+    Skipped,
+    /// The viewport moved too far for a reliable overlap. The stitcher keeps its
+    /// previous anchor so the user can scroll back and recover.
+    TooFast,
+    /// The panorama reached [`MAX_STITCH_HEIGHT`]; further frames are ignored so
+    /// the stitched bitmap cannot grow until the app runs out of memory.
+    LimitReached,
+}
+
+/// Hard ceiling for stitched panoramas. A 1920px-wide RGB panorama at this
+/// height is already ~160 MB, and the webview keeps a decoded copy plus a canvas
+/// of the same size. Growing past this used to exhaust GPU memory and freeze the
+/// editor until it was reloaded, so the stitcher stops instead.
+pub const MAX_STITCH_HEIGHT: u32 = 28_000;
+
+fn prepare_match_buffers(prev: &RgbImage, next: &RgbImage) -> MatchPrep {
     let (w, h) = prev.dimensions();
     if next.dimensions() != (w, h) || h < 32 || w < 20 {
-        return None;
+        return MatchPrep::Invalid;
     }
     let x1 = (w as f64 * 0.04) as u32;
     let x2 = ((w as f64 * 0.92) as u32).max(x1 + 10).min(w);
@@ -363,7 +406,7 @@ fn prepare_match_buffers(prev: &RgbImage, next: &RgbImage) -> Option<MatchBuffer
         .map(|(&a, &b)| a.abs_diff(b) as u64)
         .sum();
     if (total_diff as f64 / b1_c.len() as f64) < 0.8 {
-        return None;
+        return MatchPrep::NoChange;
     }
 
     let b1_f = to_gray_strip(prev, x1, x2, fine_w).into_raw();
@@ -382,7 +425,7 @@ fn prepare_match_buffers(prev: &RgbImage, next: &RgbImage) -> Option<MatchBuffer
             .collect()
     };
 
-    Some(MatchBuffers {
+    MatchPrep::Ready(MatchBuffers {
         active1: find_active(&b1_c),
         active2: find_active(&b2_c),
         b1_c,
@@ -395,9 +438,11 @@ fn prepare_match_buffers(prev: &RgbImage, next: &RgbImage) -> Option<MatchBuffer
     })
 }
 
-pub fn find_vertical_scroll_delta(prev: &RgbImage, next: &RgbImage) -> u32 {
-    let Some(mb) = prepare_match_buffers(prev, next) else {
-        return 0;
+pub fn find_vertical_scroll_delta(prev: &RgbImage, next: &RgbImage) -> ScrollDetection {
+    let mb = match prepare_match_buffers(prev, next) {
+        MatchPrep::Invalid => return ScrollDetection::Invalid,
+        MatchPrep::NoChange => return ScrollDetection::NoChange,
+        MatchPrep::Ready(mb) => mb,
     };
     let (dy, _) = match_vertical_down(
         &mb.b1_c,
@@ -409,12 +454,18 @@ pub fn find_vertical_scroll_delta(prev: &RgbImage, next: &RgbImage) -> u32 {
         mb.h,
         &mb.active1,
     );
-    dy as u32
+    if dy == 0 {
+        ScrollDetection::NoMatch
+    } else {
+        ScrollDetection::Delta(dy as u32)
+    }
 }
 
-pub fn find_signed_scroll_delta(prev: &RgbImage, next: &RgbImage) -> i32 {
-    let Some(mb) = prepare_match_buffers(prev, next) else {
-        return 0;
+pub fn find_signed_scroll_delta(prev: &RgbImage, next: &RgbImage) -> SignedScrollDetection {
+    let mb = match prepare_match_buffers(prev, next) {
+        MatchPrep::Invalid => return SignedScrollDetection::Invalid,
+        MatchPrep::NoChange => return SignedScrollDetection::NoChange,
+        MatchPrep::Ready(mb) => mb,
     };
     let (dy_down, score_down) = match_vertical_down(
         &mb.b1_c,
@@ -438,11 +489,11 @@ pub fn find_signed_scroll_delta(prev: &RgbImage, next: &RgbImage) -> i32 {
     );
 
     if dy_down > 0 && (dy_up == 0 || score_down <= score_up) {
-        dy_down as i32
+        SignedScrollDetection::Delta(dy_down as i32)
     } else if dy_up > 0 {
-        -(dy_up as i32)
+        SignedScrollDetection::Delta(-(dy_up as i32))
     } else {
-        0
+        SignedScrollDetection::NoMatch
     }
 }
 
@@ -499,16 +550,16 @@ impl PanoramicStitcher {
         (safe_top, seam_y)
     }
 
-    pub fn add_frame(&mut self, curr: RgbImage) -> bool {
+    pub fn add_frame(&mut self, curr: RgbImage) -> FrameOutcome {
         if curr.dimensions() != (self.width, self.height) {
-            return false;
+            return FrameOutcome::Skipped;
         }
 
         if self.static_top.is_none() || self.static_bottom.is_none() {
             let (top_b, bot_b) = detect_static_bands(&self.last_frame, &curr);
             let inner_h = self.height.saturating_sub(top_b + bot_b);
             if inner_h < 60 {
-                return false;
+                return FrameOutcome::Skipped;
             }
             let inner_prev = crop_imm(&self.last_frame, 0, top_b, self.width, inner_h).to_image();
             let inner_curr = crop_imm(&curr, 0, top_b, self.width, inner_h).to_image();
@@ -518,9 +569,21 @@ impl PanoramicStitcher {
             let clean_prev = crop_imm(&inner_prev, 0, safe_top, self.width, clean_h).to_image();
             let clean_curr = crop_imm(&inner_curr, 0, safe_top, self.width, clean_h).to_image();
 
-            let dy = find_vertical_scroll_delta(&clean_prev, &clean_curr);
-            if dy < 6 || dy > clean_h {
-                return false;
+            let dy = match find_vertical_scroll_delta(&clean_prev, &clean_curr) {
+                ScrollDetection::Delta(dy) => dy,
+                ScrollDetection::NoChange | ScrollDetection::Invalid => {
+                    return FrameOutcome::Skipped
+                }
+                ScrollDetection::NoMatch => return FrameOutcome::TooFast,
+            };
+            if dy < 6 {
+                return FrameOutcome::Skipped;
+            }
+            if dy > clean_h {
+                return FrameOutcome::TooFast;
+            }
+            if self.current_height().saturating_add(dy) > MAX_STITCH_HEIGHT {
+                return FrameOutcome::LimitReached;
             }
 
             self.static_top = Some(top_b);
@@ -539,7 +602,7 @@ impl PanoramicStitcher {
             self.max_y = dy as i32;
             self.last_frame = curr;
             self.frame_count += 1;
-            return true;
+            return FrameOutcome::Advanced;
         }
 
         let top_b = self.static_top.unwrap_or(0);
@@ -552,9 +615,15 @@ impl PanoramicStitcher {
         let clean_prev = crop_imm(&inner_prev, 0, self.safe_top, self.width, clean_h).to_image();
         let clean_curr = crop_imm(&inner_curr, 0, self.safe_top, self.width, clean_h).to_image();
 
-        let delta = find_signed_scroll_delta(&clean_prev, &clean_curr);
+        let delta = match find_signed_scroll_delta(&clean_prev, &clean_curr) {
+            SignedScrollDetection::Delta(delta) => delta,
+            SignedScrollDetection::NoChange | SignedScrollDetection::Invalid => {
+                return FrameOutcome::Skipped
+            }
+            SignedScrollDetection::NoMatch => return FrameOutcome::TooFast,
+        };
         if delta == 0 || delta.unsigned_abs() > clean_h {
-            return false;
+            return FrameOutcome::TooFast;
         }
 
         self.current_y = (self.current_y + delta).max(0);
@@ -563,6 +632,9 @@ impl PanoramicStitcher {
         if self.current_y > self.max_y {
             let new_dy = (self.current_y - self.max_y) as u32;
             if new_dy <= clean_h {
+                if self.current_height().saturating_add(new_dy) > MAX_STITCH_HEIGHT {
+                    return FrameOutcome::LimitReached;
+                }
                 self.body_slices
                     .push(crop_imm(&inner_curr, 0, self.seam_y - new_dy, self.width, new_dy).to_image());
                 self.tail_slice = Some(
@@ -570,10 +642,10 @@ impl PanoramicStitcher {
                 );
                 self.max_y = self.current_y;
                 self.frame_count += 1;
-                return true;
+                return FrameOutcome::Advanced;
             }
         }
-        false
+        FrameOutcome::Skipped
     }
 
     pub fn current_height(&self) -> u32 {
@@ -653,14 +725,14 @@ mod tests {
         };
 
         let mut st = PanoramicStitcher::new(make_win(0));
-        assert!(st.add_frame(make_win(80)));
-        assert!(st.add_frame(make_win(160)));
+        assert_eq!(st.add_frame(make_win(80)), FrameOutcome::Advanced);
+        assert_eq!(st.add_frame(make_win(160)), FrameOutcome::Advanced);
         // Scroll back up -> must NOT duplicate
-        assert!(!st.add_frame(make_win(100)));
+        assert_eq!(st.add_frame(make_win(100)), FrameOutcome::Skipped);
         // Scroll down but still <= max_y=160 -> must NOT duplicate
-        assert!(!st.add_frame(make_win(140)));
+        assert_eq!(st.add_frame(make_win(140)), FrameOutcome::Skipped);
         // Scroll past max_y to 220 -> appends only 60px
-        assert!(st.add_frame(make_win(220)));
+        assert_eq!(st.add_frame(make_win(220)), FrameOutcome::Advanced);
 
         let out = st.build_image();
         assert_eq!(out.dimensions(), (260, 520));
@@ -700,12 +772,53 @@ mod tests {
         };
 
         let mut st = PanoramicStitcher::new(make_noisy_frame(0, None, 0));
-        assert!(st.add_frame(make_noisy_frame(90, Some(120), 6)));
-        assert!(st.add_frame(make_noisy_frame(190, Some(140), -5)));
-        assert!(st.add_frame(make_noisy_frame(300, None, 4)));
+        assert_eq!(
+            st.add_frame(make_noisy_frame(90, Some(120), 6)),
+            FrameOutcome::Advanced
+        );
+        assert_eq!(
+            st.add_frame(make_noisy_frame(190, Some(140), -5)),
+            FrameOutcome::Advanced
+        );
+        assert_eq!(
+            st.add_frame(make_noisy_frame(300, None, 4)),
+            FrameOutcome::Advanced
+        );
 
         let out = st.build_image();
         assert_eq!(out.width(), 300);
         assert!(out.height() >= 600, "expected stitched height >= 600, got {}", out.height());
+    }
+
+    #[test]
+    fn panoramic_reports_too_fast_scroll_and_recovers() {
+        // A smooth vertical gradient makes every row unique enough that a large
+        // jump cannot accidentally match, while normal scrolling still matches.
+        let mut doc = RgbImage::from_pixel(260, 900, Rgb([0, 0, 0]));
+        for y in 0..900u32 {
+            let v = ((y as f64 / 900.0) * 255.0) as u8;
+            fill_rect(&mut doc, 0, y, 260, y + 1, Rgb([v, v, v]));
+        }
+
+        let make_win = |sy: u32| -> RgbImage {
+            let mut f = RgbImage::from_pixel(260, 300, Rgb([20, 24, 30]));
+            fill_rect(&mut f, 0, 0, 260, 40, Rgb([40, 45, 58])); // sticky header
+            let body = crop_imm(&doc, 0, sy, 260, 190).to_image();
+            image::imageops::overlay(&mut f, &body, 0, 40);
+            fill_rect(&mut f, 0, 230, 260, 300, Rgb([32, 36, 46])); // sticky footer
+            f
+        };
+
+        let mut st = PanoramicStitcher::new(make_win(0));
+
+        // Jump far beyond the usable overlap: must warn instead of silently
+        // dropping content, and must keep the last good anchor.
+        assert_eq!(st.add_frame(make_win(400)), FrameOutcome::TooFast);
+        assert_eq!(st.frame_count, 1);
+
+        // Scrolling back to an overlapping position lets the user recover.
+        assert_eq!(st.add_frame(make_win(80)), FrameOutcome::Advanced);
+        assert_eq!(st.add_frame(make_win(160)), FrameOutcome::Advanced);
+        assert_eq!(st.frame_count, 3);
     }
 }

@@ -37,6 +37,13 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
+      - name: Check JavaScript syntax
+        run: |
+          node --check src/app.js
+          node --check src/overlay.js
+          node --check src/panoramic.js
+          node --check src/tray.js
+
       - name: Build Tauri app & publish GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:

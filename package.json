@@ -1,12 +1,14 @@
 {
   "name": "sniptray",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "SnipTray — Fast, simplified screen capture & annotation desktop app built with Tauri",
   "private": true,
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "build": "tauri build",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "check": "node --check src/app.js && node --check src/overlay.js && node --check src/panoramic.js && node --check src/tray.js"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.5.0"

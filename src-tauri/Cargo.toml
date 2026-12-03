@@ -1,6 +1,6 @@
 [package]
 name = "sniptray"
-version = "1.0.0"
+version = "1.1.0"
 description = "SnipTray — Simplified Screen Capture & Annotation Tool"
 authors = ["SnipTray"]
 edition = "2021"
@@ -12,7 +12,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 base64 = "0.22"
 rfd = "0.15"
 chrono = "0.4"

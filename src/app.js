@@ -1,7 +1,37 @@
-/* SnipTray Tauri Frontend — HTML5 Canvas Annotation Engine & State Manager */
+﻿/* SnipTray Tauri Frontend â€” HTML5 Canvas Annotation Engine & State Manager */
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
+
+// ---------------------------------------------------------------------------
+// Safe invoke wrapper with timeout & single-flight guard.
+// A single hung promise used to dead-lock every toolbar button.
+// ---------------------------------------------------------------------------
+let _invokeBusy = false;
+function invokeSafe(cmd, payload, timeoutMs = 30000) {
+  if (_invokeBusy) {
+    return Promise.reject(new Error("Another operation is in progress â€” please wait."));
+  }
+  _invokeBusy = true;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    _invokeBusy = false;
+    setStatus("Operation timed out â€” try again.", "#f43f5e");
+  }, timeoutMs);
+  return invoke(cmd, payload)
+    .then((result) => {
+      clearTimeout(timer);
+      if (timedOut) return Promise.reject(new Error("Timed out"));
+      _invokeBusy = false;
+      return result;
+    })
+    .catch((err) => {
+      clearTimeout(timer);
+      if (!timedOut) _invokeBusy = false;
+      throw err;
+    });
+}
 
 const SWATCH_COLORS = [
   "#f43f5e", "#f97316", "#facc15", "#22c55e", "#14b8a6",
@@ -12,6 +42,12 @@ const TOOL_HOTKEYS = {
   a: "arrow", r: "rect", e: "ellipse", l: "line", p: "pen",
   h: "highlight", t: "text", s: "step", b: "blur", c: "crop",
 };
+
+const TOOL_NAMES = new Set([
+  "arrow", "rect", "ellipse", "line", "pen",
+  "highlight", "text", "step", "blur", "crop",
+]);
+const PREFS_KEY = "sniptray_editor_prefs";
 
 const state = {
   sessions: [],
@@ -30,6 +66,7 @@ const state = {
 // DOM Elements
 const viewport = document.getElementById("canvas-viewport");
 const emptyState = document.getElementById("empty-state");
+const loadingState = document.getElementById("canvas-loading");
 const canvasStage = document.getElementById("canvas-stage");
 const canvas = document.getElementById("editor-canvas");
 const ctx = canvas.getContext("2d");
@@ -58,8 +95,9 @@ function activeSession() {
 }
 
 function setStatus(msg, color = "#10b981") {
-  statusPill.textContent = `● ${msg}`;
+  statusPill.textContent = `â— ${msg}`;
   statusPill.style.color = color;
+  statusPill.title = msg;
 }
 
 function loadImage(dataUrl) {
@@ -71,30 +109,122 @@ function loadImage(dataUrl) {
   });
 }
 
-async function createSessionFromItem(item) {
-  const img = await loadImage(item.data_url);
+function makeThumbnailDataUrl(source) {
+  const width = source.naturalWidth || source.width || 0;
+  const height = source.naturalHeight || source.height || 0;
+  if (!width || !height) return "";
+  const scale = Math.min(320 / width, 200 / height, 1);
+  const thumb = document.createElement("canvas");
+  thumb.width = Math.max(1, Math.round(width * scale));
+  thumb.height = Math.max(1, Math.round(height * scale));
+  thumb.getContext("2d").drawImage(source, 0, 0, thumb.width, thumb.height);
+  return thumb.toDataURL("image/png");
+}
+
+function cloneAnnotations(annotations) {
+  if (typeof structuredClone === "function") return structuredClone(annotations);
+  return JSON.parse(JSON.stringify(annotations));
+}
+
+function snapshotSession(sess) {
+  return {
+    baseImg: sess.baseImg,
+    baseDataUrl: sess.baseDataUrl,
+    annotations: cloneAnnotations(sess.annotations),
+    nextStep: sess.nextStep,
+  };
+}
+
+function createSessionFromItem(item) {
+  const fullUrl = item.data_url || "";
+  const thumbUrl = item.thumbnail_data_url || "";
   return {
     id: item.id,
     title: item.title,
     filepath: item.filepath,
-    baseImg: img,
-    baseDataUrl: item.data_url,
+    baseImg: null,
+    baseDataUrl: fullUrl,
+    displayUrl: thumbUrl || fullUrl,
+    width: item.width || 0,
+    height: item.height || 0,
     annotations: [],
     undoStack: [],
     redoStack: [],
     nextStep: 1,
+    loading: null,
+    renderCache: null,
+    cacheDirty: true,
   };
 }
 
+/// Load the full-resolution image for a session on demand. Recent captures only
+/// ship a thumbnail over IPC, so opening a 20-item tray stays fast.
+async function ensureSessionImage(sess) {
+  if (!sess) throw new Error("No active capture");
+  if (sess.baseImg) return sess.baseImg;
+  if (!sess.loading) {
+    sess.loading = (async () => {
+      let dataUrl = sess.baseDataUrl;
+      if (!dataUrl && sess.filepath) {
+        dataUrl = await invokeSafe("load_capture_cmd", { filepath: sess.filepath });
+      }
+      if (!dataUrl) throw new Error("Capture image data is unavailable");
+      const img = await loadImage(dataUrl);
+      sess.baseImg = img;
+      // The decoded image is the source of truth from here on. Dropping the
+      // base64 payload avoids keeping a second multi-megabyte copy in memory.
+      sess.baseDataUrl = "";
+      sess.width = img.width;
+      sess.height = img.height;
+      sess.cacheDirty = true;
+      return img;
+    })();
+  }
+  try {
+    return await sess.loading;
+  } finally {
+    sess.loading = null;
+  }
+}
+
 function pushUndo(sess) {
-  sess.undoStack.push({
-    baseImg: sess.baseImg,
-    baseDataUrl: sess.baseDataUrl,
-    annotations: JSON.parse(JSON.stringify(sess.annotations)),
-    nextStep: sess.nextStep,
-  });
+  sess.undoStack.push(snapshotSession(sess));
   if (sess.undoStack.length > 40) sess.undoStack.shift();
   sess.redoStack = [];
+}
+
+function invalidateRender(sess) {
+  if (sess) sess.cacheDirty = true;
+}
+
+function releaseInactiveCaches() {
+  state.sessions.forEach((sess, index) => {
+    if (index !== state.activeIndex && sess.renderCache) {
+      sess.renderCache = null;
+      sess.cacheDirty = true;
+    }
+  });
+}
+
+let renderFrame = 0;
+function scheduleRender() {
+  if (renderFrame) return;
+  renderFrame = requestAnimationFrame(() => {
+    renderFrame = 0;
+    renderCanvas();
+  });
+}
+
+let lastDetailsKey = null;
+function setDetails(lines) {
+  const key = lines.join("\n");
+  if (key === lastDetailsKey) return;
+  lastDetailsKey = key;
+  detailsText.textContent = "";
+  lines.forEach((line, index) => {
+    if (index > 0) detailsText.appendChild(document.createElement("br"));
+    detailsText.appendChild(document.createTextNode(line));
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -223,6 +353,7 @@ function drawAnnotation(c, ann, sourceImg) {
 }
 
 function renderSessionToOffscreen(sess) {
+  if (!sess || !sess.baseImg) throw new Error("Capture is still loading");
   const off = document.createElement("canvas");
   off.width = sess.baseImg.width;
   off.height = sess.baseImg.height;
@@ -238,13 +369,28 @@ function renderCanvas() {
   const sess = activeSession();
   if (!sess) {
     emptyState.classList.remove("hidden");
+    loadingState.classList.add("hidden");
     canvasStage.classList.add("hidden");
     stepCounterLabel.textContent = "Next: #1";
-    detailsText.innerHTML = "No capture loaded.<br />Use Region or Scroll to start.";
+    setDetails(["No capture loaded.", "Use Region or Scroll to start."]);
+    return;
+  }
+
+  if (!sess.baseImg) {
+    emptyState.classList.add("hidden");
+    loadingState.classList.remove("hidden");
+    canvasStage.classList.add("hidden");
+    stepCounterLabel.textContent = `Next: #${sess.nextStep}`;
+    setDetails([
+      sess.title,
+      `${sess.width || 0} Ã— ${sess.height || 0} px`,
+      "Loading full-resolution imageâ€¦",
+    ]);
     return;
   }
 
   emptyState.classList.add("hidden");
+  loadingState.classList.add("hidden");
   canvasStage.classList.remove("hidden");
 
   const iw = sess.baseImg.width;
@@ -260,17 +406,36 @@ function renderCanvas() {
     state.zoom = Math.max(0.15, state.zoom);
   }
 
-  canvas.width = iw;
-  canvas.height = ih;
+  if (canvas.width !== iw || canvas.height !== ih) {
+    canvas.width = iw;
+    canvas.height = ih;
+  }
   canvas.style.width = `${Math.round(iw * state.zoom)}px`;
   canvas.style.height = `${Math.round(ih * state.zoom)}px`;
   zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
 
-  ctx.clearRect(0, 0, iw, ih);
-  ctx.drawImage(sess.baseImg, 0, 0);
-  for (const ann of sess.annotations) {
-    drawAnnotation(ctx, ann, sess.baseImg);
+  if (
+    !sess.renderCache ||
+    sess.renderCache.width !== iw ||
+    sess.renderCache.height !== ih
+  ) {
+    sess.renderCache = document.createElement("canvas");
+    sess.renderCache.width = iw;
+    sess.renderCache.height = ih;
+    sess.cacheDirty = true;
   }
+  if (sess.cacheDirty) {
+    const rctx = sess.renderCache.getContext("2d");
+    rctx.clearRect(0, 0, iw, ih);
+    rctx.drawImage(sess.baseImg, 0, 0);
+    for (const ann of sess.annotations) {
+      drawAnnotation(rctx, ann, sess.baseImg);
+    }
+    sess.cacheDirty = false;
+  }
+
+  ctx.clearRect(0, 0, iw, ih);
+  ctx.drawImage(sess.renderCache, 0, 0);
 
   // Live preview while dragging
   if (state.isDragging && state.dragStart && state.dragCurrent) {
@@ -302,20 +467,56 @@ function renderCanvas() {
   }
 
   stepCounterLabel.textContent = `Next: #${sess.nextStep}`;
-  detailsText.innerHTML = `${sess.title}<br />Resolution: ${iw} × ${ih} px<br />Annotations: ${sess.annotations.length}`;
+  setDetails([
+    sess.title,
+    `Resolution: ${iw} Ã— ${ih} px`,
+    `Annotations: ${sess.annotations.length}`,
+  ]);
 }
 
 function getCanvasCoords(e) {
   const rect = canvas.getBoundingClientRect();
-  return {
+  const pt = {
     x: (e.clientX - rect.left) / state.zoom,
     y: (e.clientY - rect.top) / state.zoom,
+  };
+  const sess = activeSession();
+  if (!sess || !sess.baseImg) return pt;
+  return {
+    x: Math.min(Math.max(0, pt.x), sess.baseImg.width),
+    y: Math.min(Math.max(0, pt.y), sess.baseImg.height),
   };
 }
 
 // ---------------------------------------------------------------------------
 // Tray Rendering
 // ---------------------------------------------------------------------------
+let activationToken = 0;
+
+async function activateSession(index) {
+  if (index < 0 || index >= state.sessions.length) return;
+  const token = ++activationToken;
+  const sess = state.sessions[index];
+  state.activeIndex = index;
+  state.fitMode = true;
+  releaseInactiveCaches();
+  renderTray();
+  renderCanvas();
+  if (!sess.baseImg) setStatus(`Loading ${sess.title}â€¦`, "#7c8ba1");
+
+  try {
+    await ensureSessionImage(sess);
+    if (token !== activationToken || state.activeIndex !== index) return;
+    renderCanvas();
+    renderTray();
+    setStatus(`Switched to ${sess.title}`);
+  } catch (err) {
+    if (token !== activationToken) return;
+    renderCanvas();
+    setStatus(`Load error: ${err}`, "#f43f5e");
+  }
+}
+
 function renderTray() {
   trayCount.textContent = `RECENT CAPTURES (${state.sessions.length})`;
   trayStrip.innerHTML = "";
@@ -327,15 +528,17 @@ function renderTray() {
   state.sessions.forEach((sess, idx) => {
     const card = document.createElement("div");
     card.className = `tray-card${idx === state.activeIndex ? " active" : ""}`;
-    card.title = `${sess.title} (${sess.baseImg.width}×${sess.baseImg.height})`;
+    card.title = `${sess.title} (${sess.width || 0}Ã—${sess.height || 0})`;
 
     const img = document.createElement("img");
-    img.src = sess.baseDataUrl;
+    const previewUrl = sess.displayUrl || sess.baseDataUrl;
+    if (previewUrl) img.src = previewUrl;
+    img.alt = sess.title;
     card.appendChild(img);
 
     const rm = document.createElement("button");
     rm.className = "tray-remove";
-    rm.textContent = "×";
+    rm.textContent = "Ã—";
     rm.title = `Remove ${sess.title}`;
     rm.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -343,31 +546,48 @@ function renderTray() {
     });
     card.appendChild(rm);
 
-    card.addEventListener("click", () => {
-      state.activeIndex = idx;
-      state.fitMode = true;
-      renderCanvas();
-      renderTray();
-      setStatus(`Switched to ${sess.title}`);
-    });
+    card.addEventListener("click", () => activateSession(idx));
     trayStrip.appendChild(card);
   });
 }
 
 async function removeRecent(index) {
+  const oldActive = state.activeIndex;
   const [removed] = state.sessions.splice(index, 1);
+  if (!removed) return;
+
+  let deleteError = null;
   if (removed && removed.filepath) {
-    await invoke("remove_recent_cmd", { filepath: removed.filepath });
+    try {
+      await invokeSafe("remove_recent_cmd", { filepath: removed.filepath });
+    } catch (err) {
+      deleteError = err;
+    }
   }
+
   if (state.sessions.length === 0) {
+    activationToken += 1;
     state.activeIndex = -1;
-  } else if (state.activeIndex >= state.sessions.length) {
-    state.activeIndex = state.sessions.length - 1;
+    state.fitMode = true;
+    renderCanvas();
+    renderTray();
+  } else if (index === oldActive) {
+    await activateSession(Math.min(index, state.sessions.length - 1));
+  } else {
+    state.activeIndex = index < oldActive ? oldActive - 1 : oldActive;
+    renderTray();
+    const current = activeSession();
+    if (index < oldActive && current && !current.baseImg) {
+      await activateSession(state.activeIndex);
+    }
   }
-  state.fitMode = true;
-  renderCanvas();
-  renderTray();
-  setStatus(`Removed ${removed.title}`, "#cbd5e1");
+
+  setStatus(
+    deleteError
+      ? `Removed ${removed.title} (file cleanup failed)`
+      : `Removed ${removed.title}`,
+    "#cbd5e1"
+  );
 }
 
 async function clearRecent() {
@@ -375,9 +595,21 @@ async function clearRecent() {
     setStatus("Recent captures already empty.", "#7c8ba1");
     return;
   }
-  if (!confirm("Hapus semua recent screenshot dari tray?")) return;
-  await invoke("clear_recent_cmd");
+  if (
+    !confirm(
+      "Remove all recent captures from the tray? Files in the capture library will be deleted; images opened from other folders are left alone."
+    )
+  ) {
+    return;
+  }
+  try {
+    await invokeSafe("clear_recent_cmd");
+  } catch (err) {
+    setStatus(`Clear error: ${err}`, "#f43f5e");
+    return;
+  }
   state.sessions = [];
+  activationToken += 1;
   state.activeIndex = -1;
   state.fitMode = true;
   renderCanvas();
@@ -388,21 +620,58 @@ async function clearRecent() {
 // ---------------------------------------------------------------------------
 // Tools, Color Swatches & Canvas Interactions
 // ---------------------------------------------------------------------------
-function selectTool(tool) {
+function savePrefs() {
+  try {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        tool: state.activeTool,
+        color: state.activeColor,
+        strokeWidth: state.strokeWidth,
+      })
+    );
+  } catch (err) {
+    console.warn("Could not persist editor preferences:", err);
+  }
+}
+
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return;
+    const prefs = JSON.parse(raw);
+    if (typeof prefs.tool === "string" && TOOL_NAMES.has(prefs.tool)) {
+      state.activeTool = prefs.tool;
+    }
+    if (typeof prefs.color === "string" && /^#[0-9a-f]{6}$/i.test(prefs.color)) {
+      state.activeColor = prefs.color;
+    }
+    const width = Number(prefs.strokeWidth);
+    if (Number.isFinite(width)) {
+      state.strokeWidth = Math.max(1, Math.min(18, Math.round(width)));
+    }
+  } catch (err) {
+    console.warn("Could not load editor preferences:", err);
+  }
+}
+
+function selectTool(tool, { persist = true } = {}) {
   state.activeTool = tool;
   document.querySelectorAll(".tool-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tool === tool);
   });
+  if (persist) savePrefs();
   setStatus(`Tool: ${tool.charAt(0).toUpperCase() + tool.slice(1)}`, "#3b82f6");
 }
 
-function selectColor(color) {
+function selectColor(color, { persist = true } = {}) {
   state.activeColor = color;
   activeColorChip.style.background = color;
   customColorInput.value = color;
   document.querySelectorAll(".swatch").forEach((s) => {
     s.classList.toggle("selected", s.dataset.color.toLowerCase() === color.toLowerCase());
   });
+  if (persist) savePrefs();
 }
 
 function buildSwatches() {
@@ -414,12 +683,13 @@ function buildSwatches() {
     btn.addEventListener("click", () => selectColor(col));
     swatchGrid.appendChild(btn);
   });
-  selectColor(state.activeColor);
+  selectColor(state.activeColor, { persist: false });
 }
 
 canvas.addEventListener("mousedown", (e) => {
   const sess = activeSession();
-  if (!sess || e.button !== 0) return;
+  if (!sess || !sess.baseImg || e.button !== 0) return;
+  e.preventDefault();
   const pt = getCanvasCoords(e);
 
   if (state.activeTool === "step") {
@@ -433,6 +703,7 @@ canvas.addEventListener("mousedown", (e) => {
       stepNumber: sess.nextStep,
     });
     sess.nextStep += 1;
+    invalidateRender(sess);
     renderCanvas();
     return;
   }
@@ -451,21 +722,41 @@ canvas.addEventListener("mousedown", (e) => {
   state.dragPoints = [pt];
 });
 
+function resetDragState() {
+  state.isDragging = false;
+  state.dragStart = null;
+  state.dragCurrent = null;
+  state.dragPoints = [];
+}
+
 window.addEventListener("mousemove", (e) => {
   if (!state.isDragging) return;
-  const pt = getCanvasCoords(e);
-  state.dragCurrent = pt;
-  if (state.activeTool === "pen" || state.activeTool === "highlight") {
-    state.dragPoints.push(pt);
+  const coalesced =
+    typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+  const samples = coalesced.length > 0 ? coalesced : [e];
+  for (const sample of samples) {
+    const pt = getCanvasCoords(sample);
+    state.dragCurrent = pt;
+    if (state.activeTool === "pen" || state.activeTool === "highlight") {
+      state.dragPoints.push(pt);
+    }
   }
-  renderCanvas();
+  scheduleRender();
 });
 
-window.addEventListener("mouseup", async () => {
+window.addEventListener("mouseup", async (e) => {
   if (!state.isDragging) return;
+  if (e.button !== 0) {
+    resetDragState();
+    renderCanvas();
+    return;
+  }
   state.isDragging = false;
   const sess = activeSession();
-  if (!sess || !state.dragStart || !state.dragCurrent) return;
+  if (!sess || !sess.baseImg || !state.dragStart || !state.dragCurrent) {
+    resetDragState();
+    return;
+  }
 
   const start = state.dragStart;
   const end = state.dragCurrent;
@@ -489,13 +780,17 @@ window.addEventListener("mouseup", async () => {
       cropped.height = ch;
       cropped.getContext("2d").drawImage(flat, x1, y1, cw, ch, 0, 0, cw, ch);
       const url = cropped.toDataURL("image/png");
-      sess.baseDataUrl = url;
+      sess.width = cw;
+      sess.height = ch;
       sess.baseImg = await loadImage(url);
+      sess.baseDataUrl = "";
       sess.annotations = [];
+      sess.displayUrl = makeThumbnailDataUrl(sess.baseImg) || url;
+      invalidateRender(sess);
       state.fitMode = true;
       renderCanvas();
       renderTray();
-      setStatus(`Cropped to ${cw}×${ch}`);
+      setStatus(`Cropped to ${cw}Ã—${ch}`);
     } else {
       renderCanvas();
     }
@@ -516,15 +811,24 @@ window.addEventListener("mouseup", async () => {
     end,
     points: pts,
   });
+  invalidateRender(sess);
   renderCanvas();
 });
+
+window.addEventListener("blur", () => {
+  if (!state.isDragging) return;
+  resetDragState();
+  renderCanvas();
+});
+
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
 // Text Modal handlers
 function confirmTextModal() {
   const txt = textModalInput.value.trim();
   textModal.classList.add("hidden");
   const sess = activeSession();
-  if (txt && sess && pendingTextPoint) {
+  if (txt && sess && sess.baseImg && pendingTextPoint) {
     pushUndo(sess);
     sess.annotations.push({
       kind: "text",
@@ -534,6 +838,7 @@ function confirmTextModal() {
       end: pendingTextPoint,
       text: txt,
     });
+    invalidateRender(sess);
     renderCanvas();
   }
   pendingTextPoint = null;
@@ -557,18 +862,20 @@ textModalInput.addEventListener("keydown", (e) => {
 // ---------------------------------------------------------------------------
 function undo() {
   const sess = activeSession();
-  if (!sess || sess.undoStack.length === 0) return;
-  sess.redoStack.push({
-    baseImg: sess.baseImg,
-    baseDataUrl: sess.baseDataUrl,
-    annotations: JSON.parse(JSON.stringify(sess.annotations)),
-    nextStep: sess.nextStep,
-  });
+  if (!sess || !sess.baseImg || sess.undoStack.length === 0) return;
+  sess.redoStack.push(snapshotSession(sess));
   const prev = sess.undoStack.pop();
+  const baseChanged = prev.baseImg !== sess.baseImg;
   sess.baseImg = prev.baseImg;
   sess.baseDataUrl = prev.baseDataUrl;
+  if (baseChanged) {
+    sess.displayUrl = makeThumbnailDataUrl(sess.baseImg) || sess.displayUrl;
+  }
   sess.annotations = prev.annotations;
   sess.nextStep = prev.nextStep;
+  sess.width = prev.baseImg.width;
+  sess.height = prev.baseImg.height;
+  invalidateRender(sess);
   renderCanvas();
   renderTray();
   setStatus("Undid last action");
@@ -576,18 +883,20 @@ function undo() {
 
 function redo() {
   const sess = activeSession();
-  if (!sess || sess.redoStack.length === 0) return;
-  sess.undoStack.push({
-    baseImg: sess.baseImg,
-    baseDataUrl: sess.baseDataUrl,
-    annotations: JSON.parse(JSON.stringify(sess.annotations)),
-    nextStep: sess.nextStep,
-  });
+  if (!sess || !sess.baseImg || sess.redoStack.length === 0) return;
+  sess.undoStack.push(snapshotSession(sess));
   const next = sess.redoStack.pop();
+  const baseChanged = next.baseImg !== sess.baseImg;
   sess.baseImg = next.baseImg;
   sess.baseDataUrl = next.baseDataUrl;
+  if (baseChanged) {
+    sess.displayUrl = makeThumbnailDataUrl(sess.baseImg) || sess.displayUrl;
+  }
   sess.annotations = next.annotations;
   sess.nextStep = next.nextStep;
+  sess.width = next.baseImg.width;
+  sess.height = next.baseImg.height;
+  invalidateRender(sess);
   renderCanvas();
   renderTray();
   setStatus("Redid action");
@@ -596,9 +905,10 @@ function redo() {
 async function copyImage() {
   const sess = activeSession();
   if (!sess) return setStatus("Nothing to copy.", "#7c8ba1");
-  const dataUrl = renderSessionToOffscreen(sess).toDataURL("image/png");
   try {
-    await invoke("copy_image_cmd", { dataUrl });
+    await ensureSessionImage(sess);
+    const dataUrl = renderSessionToOffscreen(sess).toDataURL("image/png");
+    await invokeSafe("copy_image_cmd", { dataUrl });
     setStatus("Copied annotated image to clipboard!");
   } catch (err) {
     setStatus(`Copy error: ${err}`, "#f43f5e");
@@ -611,13 +921,18 @@ async function saveImage() {
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  const dataUrl = renderSessionToOffscreen(sess).toDataURL("image/png");
   try {
-    const saved = await invoke("save_image_cmd", {
+    await ensureSessionImage(sess);
+    const dataUrl = renderSessionToOffscreen(sess).toDataURL("image/png");
+    const saved = await invokeSafe("save_image_cmd", {
       dataUrl,
       defaultName: `sniptray_${stamp}.png`,
     });
-    if (saved) setStatus(`Saved → ${saved}`);
+    if (saved) {
+      setStatus(`Saved â†’ ${saved}`);
+    } else {
+      setStatus("Save cancelled.", "#7c8ba1");
+    }
   } catch (err) {
     setStatus(`Save error: ${err}`, "#f43f5e");
   }
@@ -625,15 +940,9 @@ async function saveImage() {
 
 async function openImage() {
   try {
-    const item = await invoke("open_image_cmd");
+    const item = await invokeSafe("open_image_cmd");
     if (!item) return;
-    const sess = await createSessionFromItem(item);
-    state.sessions.unshift(sess);
-    state.activeIndex = 0;
-    state.fitMode = true;
-    renderCanvas();
-    renderTray();
-    setStatus(`Opened ${sess.title}`);
+    await addSessionFromItem(item, `Opened ${item.title}`);
   } catch (err) {
     setStatus(`Open error: ${err}`, "#f43f5e");
   }
@@ -641,7 +950,7 @@ async function openImage() {
 
 async function captureFullscreen() {
   try {
-    const item = await invoke("capture_fullscreen_cmd", { autoCopy: chkAutoCopy.checked });
+    const item = await invokeSafe("capture_fullscreen_cmd", { autoCopy: chkAutoCopy.checked });
     await onCaptureReady(item);
   } catch (err) {
     setStatus(`Capture error: ${err}`, "#f43f5e");
@@ -651,27 +960,46 @@ async function captureFullscreen() {
 async function startOverlay(mode) {
   localStorage.setItem("sniptray_auto_copy", chkAutoCopy.checked ? "1" : "0");
   try {
-    await invoke("start_overlay_cmd", { mode });
+    await invokeSafe("start_overlay_cmd", { mode });
   } catch (err) {
     setStatus(`Overlay error: ${err}`, "#f43f5e");
   }
 }
 
 async function onCaptureReady(item) {
-  const sess = await createSessionFromItem(item);
+  await addSessionFromItem(
+    item,
+    chkAutoCopy.checked
+      ? `Captured ${item.width}Ã—${item.height} & copied to clipboard`
+      : `Captured ${item.width}Ã—${item.height} â†’ saved to tray`
+  );
+}
+
+async function addSessionFromItem(item, successMessage) {
+  const token = ++activationToken;
+  const sess = createSessionFromItem(item);
   state.sessions.unshift(sess);
   state.activeIndex = 0;
   state.fitMode = true;
-  renderCanvas();
+  releaseInactiveCaches();
   renderTray();
-  if (chkAutoCopy.checked) {
-    setStatus(`Captured ${item.width}×${item.height} & copied to clipboard`);
-  } else {
-    setStatus(`Captured ${item.width}×${item.height} → saved to tray`);
+  renderCanvas();
+
+  try {
+    await ensureSessionImage(sess);
+    if (token !== activationToken) return sess;
+    renderCanvas();
+    renderTray();
+    if (successMessage) setStatus(successMessage);
+  } catch (err) {
+    setStatus(`Load error: ${err}`, "#f43f5e");
   }
+  return sess;
 }
 
 function adjustZoom(factor) {
+  const sess = activeSession();
+  if (!sess || !sess.baseImg) return;
   state.fitMode = false;
   state.zoom = Math.max(0.2, Math.min(4.0, state.zoom * factor));
   renderCanvas();
@@ -707,10 +1035,11 @@ strokeSlider.addEventListener("input", (e) => {
   state.strokeWidth = Number(e.target.value);
   sizeValue.textContent = `${state.strokeWidth} px`;
 });
+strokeSlider.addEventListener("change", savePrefs);
 
 document.getElementById("btn-reset-step").addEventListener("click", () => {
   const sess = activeSession();
-  if (sess) {
+  if (sess && sess.baseImg) {
     sess.nextStep = 1;
     renderCanvas();
     setStatus("Step counter reset to #1");
@@ -719,15 +1048,20 @@ document.getElementById("btn-reset-step").addEventListener("click", () => {
 
 document.getElementById("btn-clear-annotations").addEventListener("click", () => {
   const sess = activeSession();
-  if (!sess || sess.annotations.length === 0) return;
+  if (!sess || !sess.baseImg || sess.annotations.length === 0) return;
   pushUndo(sess);
   sess.annotations = [];
   sess.nextStep = 1;
+  invalidateRender(sess);
   renderCanvas();
   setStatus("Cleared all annotations");
 });
 
 document.getElementById("btn-clear-recent").addEventListener("click", clearRecent);
+
+chkAutoCopy.addEventListener("change", () => {
+  localStorage.setItem("sniptray_auto_copy", chkAutoCopy.checked ? "1" : "0");
+});
 
 viewport.addEventListener("wheel", (e) => {
   if (e.ctrlKey) {
@@ -737,12 +1071,16 @@ viewport.addEventListener("wheel", (e) => {
 }, { passive: false });
 
 window.addEventListener("resize", () => {
-  if (state.fitMode) renderCanvas();
+  if (state.fitMode) scheduleRender();
 });
 
 window.addEventListener("keydown", (e) => {
   if (!textModal.classList.contains("hidden")) return;
-  if (e.ctrlKey && e.key.toLowerCase() === "z") {
+  if (e.key === "Escape" && state.isDragging) {
+    e.preventDefault();
+    resetDragState();
+    renderCanvas();
+  } else if (e.ctrlKey && e.key.toLowerCase() === "z") {
     e.preventDefault();
     e.shiftKey ? redo() : undo();
   } else if (e.ctrlKey && e.key.toLowerCase() === "y") {
@@ -776,22 +1114,76 @@ window.addEventListener("keydown", (e) => {
 // ---------------------------------------------------------------------------
 // Initialize & Listen to Rust Events
 // ---------------------------------------------------------------------------
-async function init() {
-  buildSwatches();
-  await listen("capture-ready", (event) => onCaptureReady(event.payload));
-  await listen("capture-cancelled", () => setStatus("Capture cancelled.", "#7c8ba1"));
+function setupDragAndDrop() {
+  const webviewApi = window.__TAURI__.webview;
+  if (!webviewApi || typeof webviewApi.getCurrentWebview !== "function") return;
+  const current = webviewApi.getCurrentWebview();
+  if (typeof current.onDragDropEvent !== "function") return;
 
   try {
-    const items = await invoke("list_recent_cmd");
-    for (const item of items) {
-      state.sessions.push(await createSessionFromItem(item));
-    }
-    if (state.sessions.length > 0) state.activeIndex = 0;
+    Promise.resolve(
+      current.onDragDropEvent(async (event) => {
+        const payload = event.payload || {};
+        if (payload.type === "over" || payload.type === "enter") {
+          viewport.classList.add("drag-over");
+          return;
+        }
+        viewport.classList.remove("drag-over");
+        if (payload.type !== "drop") return;
+
+        const paths = Array.isArray(payload.paths) ? payload.paths : [];
+        if (paths.length === 0) return;
+        try {
+          setStatus("Opening dropped imageâ€¦", "#7c8ba1");
+          const item = await invokeSafe("open_image_path_cmd", { path: paths[0] });
+          await addSessionFromItem(item, `Opened ${item.title}`);
+        } catch (err) {
+          setStatus(`Open error: ${err}`, "#f43f5e");
+        }
+      })
+    ).catch((err) => console.warn("Drag & drop is unavailable:", err));
+  } catch (err) {
+    console.warn("Drag & drop is unavailable:", err);
+  }
+}
+
+async function init() {
+  loadPrefs();
+  chkAutoCopy.checked = localStorage.getItem("sniptray_auto_copy") !== "0";
+  buildSwatches();
+  selectTool(state.activeTool, { persist: false });
+  selectColor(state.activeColor, { persist: false });
+  strokeSlider.value = String(state.strokeWidth);
+  sizeValue.textContent = `${state.strokeWidth} px`;
+
+  try {
+    await listen("capture-ready", (event) => onCaptureReady(event.payload));
+    await listen("capture-cancelled", () => setStatus("Capture cancelled.", "#7c8ba1"));
+  } catch (err) {
+    console.error("Event bridge unavailable:", err);
+  }
+  setupDragAndDrop();
+
+  try {
+    const items = await invokeSafe("list_recent_cmd");
+    const existingPaths = new Set(
+      state.sessions.map((sess) => sess.filepath).filter(Boolean)
+    );
+    state.sessions = state.sessions.concat(
+      items
+        .filter((item) => !existingPaths.has(item.filepath))
+        .map((item) => createSessionFromItem(item))
+    );
   } catch (err) {
     console.error("Failed loading recent captures:", err);
   }
-  renderCanvas();
-  renderTray();
+
+  if (state.sessions.length > 0) {
+    await activateSession(0);
+  } else {
+    renderCanvas();
+    renderTray();
+  }
 }
 
 init();

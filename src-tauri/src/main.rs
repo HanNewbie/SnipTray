@@ -7,14 +7,15 @@ mod storage;
 
 use border::{close_panoramic_border, show_panoramic_border};
 use capture::{
-    capture_fullscreen, capture_rect, enable_dpi_awareness, FrameOutcome, PanoramicStitcher,
+    capture_fullscreen, capture_rect, enable_dpi_awareness, get_cursor_pos, point_in_rect,
+    send_mouse_wheel, set_cursor_pos, FrameOutcome, PanoramicStitcher,
 };
 use clipboard::copy_image_to_clipboard;
 use image::imageops::crop_imm;
 use image::{ImageFormat, RgbImage};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use storage::{
@@ -40,6 +41,8 @@ struct AppState {
     preview_in_editor: AtomicBool,
     tray_positioned: AtomicBool,
     panoramic_running: Arc<AtomicBool>,
+    panoramic_auto_scroll: Arc<AtomicBool>,
+    panoramic_auto_speed: Arc<AtomicU32>,
     panoramic_stitcher: Arc<Mutex<Option<PanoramicStitcher>>>,
     panoramic_border_hwnd: Arc<AtomicIsize>,
     /// Incremented whenever a new panoramic session starts/cancels. Background
@@ -222,6 +225,12 @@ struct PanoramicWarning {
     message: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct PanoramicAutoState {
+    active: bool,
+    reason: Option<String>,
+}
+
 #[tauri::command]
 async fn list_recent_cmd(state: State<'_, AppState>) -> Result<Vec<CaptureItem>, String> {
     // Thumbnail decoding is real work (up to 20 PNG decodes). Keep it on the
@@ -394,6 +403,7 @@ async fn open_editor_cmd(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn quit_app_cmd(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.panoramic_running.store(false, Ordering::SeqCst);
+    state.panoramic_auto_scroll.store(false, Ordering::SeqCst);
     state.panoramic_generation.fetch_add(1, Ordering::SeqCst);
     close_panoramic_border(&state.panoramic_border_hwnd);
     app.exit(0);
@@ -645,6 +655,37 @@ async fn finish_overlay_selection_cmd(
     Ok(())
 }
 
+fn initial_auto_wheel_delta(height: i32) -> i32 {
+    if height < 220 {
+        -60
+    } else if height < 450 {
+        -90
+    } else {
+        -120
+    }
+}
+
+/// Target per-frame pixel advance and wheel impulse ceiling for each speed tier (1×, 2×, 3×).
+/// Even at 3× (Turbo), target advance stays at ~40% of `clean_h` (preserving ~60% overlap),
+/// well below the stitcher's ~88% overlap limit so final stitch quality is identical.
+fn auto_scroll_tier_limits(clean_h: u32, speed_tier: u32) -> (u32, i32) {
+    match speed_tier {
+        1 => (((clean_h * 17) / 100).clamp(14, 150), -190),
+        3 => (((clean_h * 40) / 100).clamp(26, 380), -520),
+        _ => (((clean_h * 29) / 100).clamp(20, 270), -360),
+    }
+}
+
+fn cursor_over_hud(app: &AppHandle, px: i32, py: i32) -> bool {
+    let Some(hud) = app.get_webview_window("panoramic") else {
+        return false;
+    };
+    let (Ok(pos), Ok(size)) = (hud.outer_position(), hud.outer_size()) else {
+        return false;
+    };
+    point_in_rect(px, py, pos.x, pos.y, size.width as i32, size.height as i32)
+}
+
 async fn start_panoramic_session(
     app: AppHandle,
     state: &State<'_, AppState>,
@@ -663,6 +704,7 @@ async fn start_panoramic_session(
 
     *state.panoramic_stitcher.lock().unwrap() = Some(PanoramicStitcher::new(first));
     let generation = state.panoramic_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    state.panoramic_auto_scroll.store(false, Ordering::SeqCst);
     state.panoramic_running.store(true, Ordering::SeqCst);
 
     // Show click-through always-on-top outline strictly OUTSIDE the capture rect
@@ -675,6 +717,7 @@ async fn start_panoramic_session(
         Some(hud) => hud,
         None => {
             state.panoramic_running.store(false, Ordering::SeqCst);
+            state.panoramic_auto_scroll.store(false, Ordering::SeqCst);
             state.panoramic_generation.fetch_add(1, Ordering::SeqCst);
             close_panoramic_border(&state.panoramic_border_hwnd);
             *state.panoramic_stitcher.lock().unwrap() = None;
@@ -684,7 +727,7 @@ async fn start_panoramic_session(
     let (hud_w, hud_h) = hud
         .outer_size()
         .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((430, 52));
+        .unwrap_or((548, 52));
     // Exclude the HUD itself from screen capture (Windows 10 2004+) so it never pollutes BitBlt frames
     if let Ok(hwnd) = hud.hwnd() {
         unsafe {
@@ -714,6 +757,13 @@ async fn start_panoramic_session(
     let _ = hud.show();
 
     let _ = app.emit(
+        "panoramic-auto-state",
+        PanoramicAutoState {
+            active: false,
+            reason: None,
+        },
+    );
+    let _ = app.emit(
         "panoramic-progress",
         PanoramicProgress {
             width: init_w,
@@ -722,23 +772,68 @@ async fn start_panoramic_session(
         },
     );
 
-    // Background polling loop (55ms) stitching manual scrolls in native Rust
+    // High-rate polling loop stitching manual & closed-loop adaptive auto-scrolls in native Rust
     let running = state.panoramic_running.clone();
+    let auto_scroll = state.panoramic_auto_scroll.clone();
+    let auto_speed = state.panoramic_auto_speed.clone();
     let stitcher_arc = state.panoramic_stitcher.clone();
     let generation_arc = state.panoramic_generation.clone();
     let app_clone = app.clone();
 
     std::thread::spawn(move || {
         let mut last_warning: Option<std::time::Instant> = None;
+        let mut auto_was_active = false;
+        let mut auto_placed_cursor = false;
+        let mut auto_started_at: Option<std::time::Instant> = None;
+        let mut last_scroll_at: Option<std::time::Instant> = None;
+        let mut last_advance_at = std::time::Instant::now();
+        let mut brake_until: Option<std::time::Instant> = None;
+        let mut stalled_scrolls: u32 = 0;
+        let mut recover_up_ticks: u32 = 0;
+        let mut wheel_delta = initial_auto_wheel_delta(height);
+        let mut prev_elapsed = Duration::ZERO;
+
         while running.load(Ordering::SeqCst)
             && generation_arc.load(Ordering::SeqCst) == generation
         {
-            std::thread::sleep(Duration::from_millis(55));
+            let target_period = if auto_scroll.load(Ordering::SeqCst) {
+                Duration::from_millis(20)
+            } else {
+                Duration::from_millis(42)
+            };
+            let sleep_dur = target_period
+                .saturating_sub(prev_elapsed)
+                .max(Duration::from_millis(4));
+            std::thread::sleep(sleep_dur);
+            let iter_start = std::time::Instant::now();
+
             if !running.load(Ordering::SeqCst)
                 || generation_arc.load(Ordering::SeqCst) != generation
             {
                 break;
             }
+
+            let is_auto = auto_scroll.load(Ordering::SeqCst);
+            if is_auto && !auto_was_active {
+                auto_was_active = true;
+                auto_placed_cursor = false;
+                auto_started_at = Some(std::time::Instant::now());
+                last_scroll_at = None;
+                last_advance_at = std::time::Instant::now();
+                brake_until = None;
+                stalled_scrolls = 0;
+                recover_up_ticks = 0;
+                wheel_delta = initial_auto_wheel_delta(height);
+            } else if !is_auto && auto_was_active {
+                auto_was_active = false;
+                auto_placed_cursor = false;
+                auto_started_at = None;
+                last_scroll_at = None;
+                brake_until = None;
+                stalled_scrolls = 0;
+                recover_up_ticks = 0;
+            }
+
             if let Ok(frame) = capture_rect(x, y, width, height) {
                 if !running.load(Ordering::SeqCst)
                     || generation_arc.load(Ordering::SeqCst) != generation
@@ -752,9 +847,41 @@ async fn start_panoramic_session(
                     break;
                 }
                 if let Some(ref mut st) = *guard {
-                    match st.add_frame(frame) {
+                    let outcome = st.add_frame(frame);
+                    let calibrated = st.is_calibrated();
+                    let clean_h = st.clean_height();
+                    let step_dy = st.last_step_dy();
+                    let tier = auto_speed.load(Ordering::SeqCst).clamp(1, 3);
+                    let (target_dy, max_wheel) = auto_scroll_tier_limits(clean_h, tier);
+                    wheel_delta = wheel_delta.max(max_wheel);
+
+                    match outcome {
                         FrameOutcome::Advanced => {
                             last_warning = None;
+                            stalled_scrolls = 0;
+                            recover_up_ticks = 0;
+                            last_advance_at = std::time::Instant::now();
+
+                            // Closed-loop overlap governor: adapt wheel_delta to actual pixel shift
+                            if is_auto && calibrated && step_dy > 0 {
+                                let obs = step_dy as u32;
+                                let brake_dy = ((clean_h * 54) / 100)
+                                    .min(clean_h.saturating_sub(44))
+                                    .max(18);
+                                if obs >= brake_dy {
+                                    // ABS inertia brake: pause 1 impulse so smooth-scroll settles
+                                    brake_until = Some(
+                                        std::time::Instant::now() + Duration::from_millis(45),
+                                    );
+                                    wheel_delta = ((wheel_delta * 70) / 100).min(-24);
+                                } else if obs > (target_dy * 115) / 100 {
+                                    wheel_delta = ((wheel_delta * 88) / 100).min(-24);
+                                } else if obs < (target_dy * 82) / 100 {
+                                    wheel_delta =
+                                        (((wheel_delta * 120) / 100) - 10).max(max_wheel);
+                                }
+                            }
+
                             let _ = app_clone.emit(
                                 "panoramic-progress",
                                 PanoramicProgress {
@@ -765,20 +892,52 @@ async fn start_panoramic_session(
                             );
                         }
                         FrameOutcome::TooFast => {
-                            let should_warn = last_warning
-                                .map(|at| at.elapsed() >= Duration::from_millis(900))
-                                .unwrap_or(true);
-                            if should_warn {
-                                last_warning = Some(std::time::Instant::now());
-                                let _ = app_clone.emit(
-                                    "panoramic-warning",
-                                    PanoramicWarning {
-                                        message: "Too fast — scroll back and slow down".into(),
-                                    },
-                                );
+                            if is_auto {
+                                // Cut speed & auto-scroll slightly back up to re-lock anchor seamlessly
+                                wheel_delta = ((wheel_delta * 58) / 100).min(-28);
+                                if recover_up_ticks < 6 {
+                                    recover_up_ticks += 1;
+                                } else if auto_scroll.swap(false, Ordering::SeqCst) {
+                                    auto_was_active = false;
+                                    auto_placed_cursor = false;
+                                    recover_up_ticks = 0;
+                                    let _ = app_clone.emit(
+                                        "panoramic-auto-state",
+                                        PanoramicAutoState {
+                                            active: false,
+                                            reason: Some("too_fast".into()),
+                                        },
+                                    );
+                                }
+                            }
+                            if !auto_scroll.load(Ordering::SeqCst) {
+                                let should_warn = last_warning
+                                    .map(|at| at.elapsed() >= Duration::from_millis(900))
+                                    .unwrap_or(true);
+                                if should_warn {
+                                    last_warning = Some(std::time::Instant::now());
+                                    let _ = app_clone.emit(
+                                        "panoramic-warning",
+                                        PanoramicWarning {
+                                            message: "Too fast — scroll back and slow down".into(),
+                                        },
+                                    );
+                                }
                             }
                         }
                         FrameOutcome::LimitReached => {
+                            if auto_scroll.swap(false, Ordering::SeqCst) {
+                                auto_was_active = false;
+                                auto_placed_cursor = false;
+                                recover_up_ticks = 0;
+                                let _ = app_clone.emit(
+                                    "panoramic-auto-state",
+                                    PanoramicAutoState {
+                                        active: false,
+                                        reason: Some("limit".into()),
+                                    },
+                                );
+                            }
                             let should_warn = last_warning
                                 .map(|at| at.elapsed() >= Duration::from_secs(3))
                                 .unwrap_or(true);
@@ -793,14 +952,139 @@ async fn start_panoramic_session(
                                 );
                             }
                         }
-                        FrameOutcome::Skipped => {}
+                        FrameOutcome::Skipped => {
+                            if step_dy != 0 && recover_up_ticks > 0 {
+                                // Re-anchored onto known overlapping content above max_y
+                                recover_up_ticks = 0;
+                                stalled_scrolls = 0;
+                                last_advance_at = std::time::Instant::now();
+                            }
+                        }
                     }
                 }
             }
+
+            // Auto-scroll strictly within the selected area (x, y, width, height)
+            if auto_scroll.load(Ordering::SeqCst)
+                && running.load(Ordering::SeqCst)
+                && generation_arc.load(Ordering::SeqCst) == generation
+            {
+                if !auto_placed_cursor {
+                    // Brief grace window after clicking HUD button so mouse-up completes
+                    let ready = auto_started_at
+                        .map(|t| t.elapsed() >= Duration::from_millis(80))
+                        .unwrap_or(true);
+                    if ready {
+                        let target_x = x + (width / 2);
+                        let target_y = y + (height / 2);
+                        set_cursor_pos(target_x, target_y);
+                        auto_placed_cursor = true;
+                        last_advance_at = std::time::Instant::now();
+                        last_scroll_at = None;
+                    }
+                } else {
+                    let cursor_inside = get_cursor_pos()
+                        .map(|(px, py)| {
+                            point_in_rect(px, py, x, y, width, height)
+                                && !cursor_over_hud(&app_clone, px, py)
+                        })
+                        .unwrap_or(false);
+
+                    if !cursor_inside {
+                        auto_scroll.store(false, Ordering::SeqCst);
+                        auto_was_active = false;
+                        auto_placed_cursor = false;
+                        recover_up_ticks = 0;
+                        let _ = app_clone.emit(
+                            "panoramic-auto-state",
+                            PanoramicAutoState {
+                                active: false,
+                                reason: Some("cursor_left".into()),
+                            },
+                        );
+                    } else {
+                        let braking = brake_until
+                            .map(|until| std::time::Instant::now() < until)
+                            .unwrap_or(false);
+                        let due = !braking
+                            && last_scroll_at
+                                .map(|t| t.elapsed() >= Duration::from_millis(38))
+                                .unwrap_or(true);
+                        if due {
+                            if recover_up_ticks > 0 {
+                                // Gentle upward recovery step to re-lock overlap after a lag spike
+                                send_mouse_wheel(96);
+                                last_scroll_at = Some(std::time::Instant::now());
+                            } else {
+                                send_mouse_wheel(wheel_delta);
+                                last_scroll_at = Some(std::time::Instant::now());
+                                stalled_scrolls += 1;
+                                // Nudge sub-notch controls that ignore < 120 wheel deltas
+                                if stalled_scrolls == 3 && wheel_delta > -130 {
+                                    wheel_delta = -130;
+                                }
+                                if stalled_scrolls >= 18
+                                    && last_advance_at.elapsed() >= Duration::from_millis(950)
+                                {
+                                    auto_scroll.store(false, Ordering::SeqCst);
+                                    auto_was_active = false;
+                                    auto_placed_cursor = false;
+                                    let _ = app_clone.emit(
+                                        "panoramic-auto-state",
+                                        PanoramicAutoState {
+                                            active: false,
+                                            reason: Some("bottom".into()),
+                                        },
+                                    );
+                                    let _ = app_clone.emit(
+                                        "panoramic-warning",
+                                        PanoramicWarning {
+                                            message: "Reached bottom — press Stop to save".into(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            prev_elapsed = iter_start.elapsed();
         }
     });
 
     Ok(())
+}
+
+#[tauri::command]
+async fn set_panoramic_auto_speed_cmd(
+    state: State<'_, AppState>,
+    speed: u32,
+) -> Result<u32, String> {
+    let clamped = speed.clamp(1, 3);
+    state.panoramic_auto_speed.store(clamped, Ordering::SeqCst);
+    Ok(clamped)
+}
+
+#[tauri::command]
+async fn set_panoramic_auto_scroll_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    if !state.panoramic_running.load(Ordering::SeqCst) {
+        state.panoramic_auto_scroll.store(false, Ordering::SeqCst);
+        return Ok(false);
+    }
+    state.panoramic_auto_scroll.store(enabled, Ordering::SeqCst);
+    let _ = app.emit(
+        "panoramic-auto-state",
+        PanoramicAutoState {
+            active: enabled,
+            reason: None,
+        },
+    );
+    Ok(enabled)
 }
 
 #[tauri::command]
@@ -810,6 +1094,7 @@ async fn stop_panoramic_cmd(
     auto_copy: bool,
 ) -> Result<(), String> {
     state.panoramic_running.store(false, Ordering::SeqCst);
+    state.panoramic_auto_scroll.store(false, Ordering::SeqCst);
     state.panoramic_generation.fetch_add(1, Ordering::SeqCst);
     close_panoramic_border(&state.panoramic_border_hwnd);
     if let Some(hud) = app.get_webview_window("panoramic") {
@@ -853,6 +1138,7 @@ async fn stop_panoramic_cmd(
 #[tauri::command]
 async fn cancel_panoramic_cmd(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.panoramic_running.store(false, Ordering::SeqCst);
+    state.panoramic_auto_scroll.store(false, Ordering::SeqCst);
     state.panoramic_generation.fetch_add(1, Ordering::SeqCst);
     close_panoramic_border(&state.panoramic_border_hwnd);
     // Free the (potentially hundreds of megabytes) stitcher off the IPC thread.
@@ -879,6 +1165,8 @@ fn main() {
                 preview_in_editor: AtomicBool::new(true),
                 tray_positioned: AtomicBool::new(false),
                 panoramic_running: Arc::new(AtomicBool::new(false)),
+                panoramic_auto_scroll: Arc::new(AtomicBool::new(false)),
+                panoramic_auto_speed: Arc::new(AtomicU32::new(2)),
                 panoramic_stitcher: Arc::new(Mutex::new(None)),
                 panoramic_border_hwnd: Arc::new(AtomicIsize::new(0)),
                 panoramic_generation: Arc::new(AtomicU64::new(0)),
@@ -914,6 +1202,7 @@ fn main() {
                     "tray_quit" => {
                         let state = app.state::<AppState>();
                         state.panoramic_running.store(false, Ordering::SeqCst);
+                        state.panoramic_auto_scroll.store(false, Ordering::SeqCst);
                         state.panoramic_generation.fetch_add(1, Ordering::SeqCst);
                         close_panoramic_border(&state.panoramic_border_hwnd);
                         app.exit(0);
@@ -946,6 +1235,7 @@ fn main() {
                         // Keep the pre-created HUD alive and restore the main window cleanly
                         api.prevent_close();
                         state.panoramic_running.store(false, Ordering::SeqCst);
+                        state.panoramic_auto_scroll.store(false, Ordering::SeqCst);
                         state.panoramic_generation.fetch_add(1, Ordering::SeqCst);
                         close_panoramic_border(&state.panoramic_border_hwnd);
                         *state.panoramic_stitcher.lock().unwrap() = None;
@@ -982,8 +1272,11 @@ fn main() {
             quick_capture_cmd,
             start_overlay_cmd,
             get_overlay_data_cmd,
+            overlay_ready_cmd,
             cancel_overlay_cmd,
             finish_overlay_selection_cmd,
+            set_panoramic_auto_speed_cmd,
+            set_panoramic_auto_scroll_cmd,
             stop_panoramic_cmd,
             cancel_panoramic_cmd,
         ])

@@ -27,6 +27,14 @@ body {
   transition: border-color 0.15s ease;
 }
 
+.hud.auto {
+  border-color: #38bdf8;
+}
+
+.hud.auto .dot {
+  background: #38bdf8;
+}
+
 .hud.warn {
   border-color: #f59e0b;
 }
@@ -75,19 +83,52 @@ body {
 .actions {
   display: flex;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 button {
   border: none;
   border-radius: 7px;
-  padding: 6px 12px;
+  padding: 6px 11px;
   font: 600 12px "Segoe UI", sans-serif;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 button:disabled {
   opacity: 0.65;
   cursor: wait;
+}
+
+.btn-speed {
+  background: #1e293b;
+  color: #7dd3fc;
+  border: 1px solid #334155;
+  padding: 5px 9px;
+  min-width: 36px;
+}
+
+.btn-speed:hover:not(:disabled) {
+  background: #334155;
+  border-color: #38bdf8;
+}
+
+.btn-auto {
+  background: #2563eb;
+  color: #fff;
+}
+
+.btn-auto:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.btn-auto.active {
+  background: #0284c7;
+  box-shadow: 0 0 0 1.5px #7dd3fc inset;
+}
+
+.btn-auto.active:hover:not(:disabled) {
+  background: #0369a1;
 }
 
 .btn-stop {

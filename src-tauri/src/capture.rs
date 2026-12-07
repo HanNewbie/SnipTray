@@ -1,5 +1,6 @@
-use image::imageops::{crop_imm, resize, FilterType};
-use image::{GrayImage, Rgb, RgbImage};
+use image::imageops::crop_imm;
+use image::{Rgb, RgbImage};
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
@@ -7,7 +8,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetSystemMetrics, SetCursorPos, SM_CXSCREEN, SM_CYSCREEN,
+};
 
 pub fn enable_dpi_awareness() {
     unsafe {
@@ -96,19 +102,101 @@ pub fn capture_fullscreen() -> Result<RgbImage, String> {
     capture_rect(0, 0, w, h)
 }
 
-fn to_gray_strip(img: &RgbImage, x1: u32, x2: u32, target_w: u32) -> GrayImage {
-    let h = img.height();
-    let cropped = crop_imm(img, x1, 0, x2 - x1, h).to_image();
-    let mut gray = GrayImage::new(cropped.width(), h);
-    for (x, y, p) in cropped.enumerate_pixels() {
-        let luma = ((299u32 * p[0] as u32 + 587u32 * p[1] as u32 + 114u32 * p[2] as u32) / 1000) as u8;
-        gray.put_pixel(x, y, image::Luma([luma]));
+/// Returns the current cursor position in physical screen pixels.
+pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) != 0 {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
     }
-    if gray.width() == target_w {
-        gray
-    } else {
-        resize(&gray, target_w, h, FilterType::Triangle)
+}
+
+/// Moves the mouse cursor to `(x, y)` in physical screen pixels.
+pub fn set_cursor_pos(x: i32, y: i32) -> bool {
+    unsafe { SetCursorPos(x, y) != 0 }
+}
+
+/// Returns true when `(px, py)` lies strictly inside the rectangle `(x, y, width, height)`.
+pub fn point_in_rect(px: i32, py: i32, x: i32, y: i32, width: i32, height: i32) -> bool {
+    width > 0 && height > 0 && px >= x && px < x + width && py >= y && py < y + height
+}
+
+/// Sends a vertical mouse wheel scroll event via Win32 `SendInput`.
+/// Negative `wheel_delta` scrolls down (e.g., `-120` = one standard wheel notch).
+pub fn send_mouse_wheel(wheel_delta: i32) -> bool {
+    unsafe {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: wheel_delta as u32,
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) == 1
     }
+}
+
+/// Fast 1D horizontal box-downsampled grayscale strip directly from `img`'s raw RGB buffer
+/// over columns `[x1..x2)` and rows `[y_offset..y_offset + slice_h)`, avoiding intermediate
+/// full-frame crops and 2D floating-point resamplers.
+fn to_gray_strip_sub(
+    img: &RgbImage,
+    x1: u32,
+    x2: u32,
+    y_offset: u32,
+    slice_h: u32,
+    target_w: u32,
+) -> Vec<u8> {
+    let img_w = img.width() as usize;
+    let x1_u = (x1 as usize).min(img_w);
+    let x2_u = (x2 as usize).min(img_w).max(x1_u);
+    let src_w = x2_u.saturating_sub(x1_u);
+    let tw = target_w as usize;
+    let sh = slice_h as usize;
+    if src_w == 0 || tw == 0 || sh == 0 {
+        return vec![0u8; tw * sh];
+    }
+
+    let spans: Vec<(usize, usize)> = (0..tw)
+        .map(|tx| {
+            let s0 = x1_u + (tx * src_w) / tw;
+            let s1 = (x1_u + ((tx + 1) * src_w) / tw).max(s0 + 1).min(x2_u);
+            (s0, s1)
+        })
+        .collect();
+
+    let raw = img.as_raw();
+    let row_stride = img_w * 3;
+    let y0 = y_offset as usize;
+    let mut out = vec![0u8; tw * sh];
+
+    for ry in 0..sh {
+        let row_base = (y0 + ry) * row_stride;
+        let out_row = &mut out[ry * tw..(ry + 1) * tw];
+        for (tx, &(s0, s1)) in spans.iter().enumerate() {
+            let mut sum: u32 = 0;
+            let mut idx = row_base + s0 * 3;
+            let end = row_base + s1 * 3;
+            while idx < end {
+                let r = raw[idx] as u32;
+                let g = raw[idx + 1] as u32;
+                let b = raw[idx + 2] as u32;
+                sum += (77 * r + 150 * g + 29 * b) >> 8;
+                idx += 3;
+            }
+            out_row[tx] = (sum / ((s1 - s0) as u32)) as u8;
+        }
+    }
+    out
 }
 
 fn row_mad(a: &[u8], b: &[u8], w: usize, rows_a: &[usize], rows_b: &[usize]) -> f64 {
@@ -136,10 +224,8 @@ pub fn detect_static_bands(prev: &RgbImage, next: &RgbImage) -> (u32, u32) {
     let x2 = ((w as f64 * 0.92) as u32).max(x1 + 10).min(w);
     let tw = (x2 - x1).min(90);
 
-    let g1 = to_gray_strip(prev, x1, x2, tw);
-    let g2 = to_gray_strip(next, x1, x2, tw);
-    let b1 = g1.as_raw();
-    let b2 = g2.as_raw();
+    let b1 = to_gray_strip_sub(prev, x1, x2, 0, h, tw);
+    let b2 = to_gray_strip_sub(next, x1, x2, 0, h, tw);
     let tw_u = tw as usize;
     let h_u = h as usize;
 
@@ -385,9 +471,18 @@ pub enum FrameOutcome {
 /// editor until it was reloaded, so the stitcher stops instead.
 pub const MAX_STITCH_HEIGHT: u32 = 28_000;
 
-fn prepare_match_buffers(prev: &RgbImage, next: &RgbImage) -> MatchPrep {
-    let (w, h) = prev.dimensions();
-    if next.dimensions() != (w, h) || h < 32 || w < 20 {
+fn prepare_match_buffers_sub(
+    prev: &RgbImage,
+    next: &RgbImage,
+    y_offset: u32,
+    slice_h: u32,
+) -> MatchPrep {
+    let (w, full_h) = prev.dimensions();
+    if next.dimensions() != (w, full_h)
+        || y_offset.saturating_add(slice_h) > full_h
+        || slice_h < 32
+        || w < 20
+    {
         return MatchPrep::Invalid;
     }
     let x1 = (w as f64 * 0.04) as u32;
@@ -395,10 +490,8 @@ fn prepare_match_buffers(prev: &RgbImage, next: &RgbImage) -> MatchPrep {
     let coarse_w = (x2 - x1).min(48);
     let fine_w = (x2 - x1).min(100);
 
-    let g1_c = to_gray_strip(prev, x1, x2, coarse_w);
-    let g2_c = to_gray_strip(next, x1, x2, coarse_w);
-    let b1_c = g1_c.into_raw();
-    let b2_c = g2_c.into_raw();
+    let b1_c = to_gray_strip_sub(prev, x1, x2, y_offset, slice_h, coarse_w);
+    let b2_c = to_gray_strip_sub(next, x1, x2, y_offset, slice_h, coarse_w);
 
     let total_diff: u64 = b1_c
         .iter()
@@ -409,11 +502,11 @@ fn prepare_match_buffers(prev: &RgbImage, next: &RgbImage) -> MatchPrep {
         return MatchPrep::NoChange;
     }
 
-    let b1_f = to_gray_strip(prev, x1, x2, fine_w).into_raw();
-    let b2_f = to_gray_strip(next, x1, x2, fine_w).into_raw();
+    let b1_f = to_gray_strip_sub(prev, x1, x2, y_offset, slice_h, fine_w);
+    let b2_f = to_gray_strip_sub(next, x1, x2, y_offset, slice_h, fine_w);
 
     let cw = coarse_w as usize;
-    let hu = h as usize;
+    let hu = slice_h as usize;
     let find_active = |buf: &[u8]| -> Vec<usize> {
         (0..hu)
             .filter(|&y| {
@@ -438,8 +531,13 @@ fn prepare_match_buffers(prev: &RgbImage, next: &RgbImage) -> MatchPrep {
     })
 }
 
-pub fn find_vertical_scroll_delta(prev: &RgbImage, next: &RgbImage) -> ScrollDetection {
-    let mb = match prepare_match_buffers(prev, next) {
+fn find_vertical_scroll_delta_sub(
+    prev: &RgbImage,
+    next: &RgbImage,
+    y_offset: u32,
+    slice_h: u32,
+) -> ScrollDetection {
+    let mb = match prepare_match_buffers_sub(prev, next, y_offset, slice_h) {
         MatchPrep::Invalid => return ScrollDetection::Invalid,
         MatchPrep::NoChange => return ScrollDetection::NoChange,
         MatchPrep::Ready(mb) => mb,
@@ -461,8 +559,13 @@ pub fn find_vertical_scroll_delta(prev: &RgbImage, next: &RgbImage) -> ScrollDet
     }
 }
 
-pub fn find_signed_scroll_delta(prev: &RgbImage, next: &RgbImage) -> SignedScrollDetection {
-    let mb = match prepare_match_buffers(prev, next) {
+fn find_signed_scroll_delta_sub(
+    prev: &RgbImage,
+    next: &RgbImage,
+    y_offset: u32,
+    slice_h: u32,
+) -> SignedScrollDetection {
+    let mb = match prepare_match_buffers_sub(prev, next, y_offset, slice_h) {
         MatchPrep::Invalid => return SignedScrollDetection::Invalid,
         MatchPrep::NoChange => return SignedScrollDetection::NoChange,
         MatchPrep::Ready(mb) => mb,
@@ -512,6 +615,7 @@ pub struct PanoramicStitcher {
     tail_slice: Option<RgbImage>,
     current_y: i32,
     max_y: i32,
+    last_step_dy: i32,
     pub frame_count: usize,
 }
 
@@ -531,8 +635,25 @@ impl PanoramicStitcher {
             tail_slice: None,
             current_y: 0,
             max_y: 0,
+            last_step_dy: 0,
             frame_count: 1,
         }
+    }
+
+    pub fn is_calibrated(&self) -> bool {
+        self.static_top.is_some() && self.static_bottom.is_some()
+    }
+
+    pub fn clean_height(&self) -> u32 {
+        if self.is_calibrated() {
+            self.seam_y.saturating_sub(self.safe_top).max(40)
+        } else {
+            ((self.height as f64 * 0.68) as u32).max(40)
+        }
+    }
+
+    pub fn last_step_dy(&self) -> i32 {
+        self.last_step_dy
     }
 
     fn compute_clean_zone(inner_h: u32) -> (u32, u32) {
@@ -551,6 +672,7 @@ impl PanoramicStitcher {
     }
 
     pub fn add_frame(&mut self, curr: RgbImage) -> FrameOutcome {
+        self.last_step_dy = 0;
         if curr.dimensions() != (self.width, self.height) {
             return FrameOutcome::Skipped;
         }
@@ -561,15 +683,17 @@ impl PanoramicStitcher {
             if inner_h < 60 {
                 return FrameOutcome::Skipped;
             }
-            let inner_prev = crop_imm(&self.last_frame, 0, top_b, self.width, inner_h).to_image();
-            let inner_curr = crop_imm(&curr, 0, top_b, self.width, inner_h).to_image();
 
             let (safe_top, seam_y) = Self::compute_clean_zone(inner_h);
             let clean_h = seam_y.saturating_sub(safe_top);
-            let clean_prev = crop_imm(&inner_prev, 0, safe_top, self.width, clean_h).to_image();
-            let clean_curr = crop_imm(&inner_curr, 0, safe_top, self.width, clean_h).to_image();
+            let clean_y0 = top_b + safe_top;
 
-            let dy = match find_vertical_scroll_delta(&clean_prev, &clean_curr) {
+            let dy = match find_vertical_scroll_delta_sub(
+                &self.last_frame,
+                &curr,
+                clean_y0,
+                clean_h,
+            ) {
                 ScrollDetection::Delta(dy) => dy,
                 ScrollDetection::NoChange | ScrollDetection::Invalid => {
                     return FrameOutcome::Skipped
@@ -592,14 +716,15 @@ impl PanoramicStitcher {
             self.seam_y = seam_y;
 
             self.body_slices
-                .push(crop_imm(&inner_prev, 0, 0, self.width, seam_y).to_image());
+                .push(crop_imm(&self.last_frame, 0, top_b, self.width, seam_y).to_image());
             self.body_slices
-                .push(crop_imm(&inner_curr, 0, seam_y - dy, self.width, dy).to_image());
+                .push(crop_imm(&curr, 0, top_b + seam_y - dy, self.width, dy).to_image());
             self.tail_slice = Some(
-                crop_imm(&inner_curr, 0, seam_y, self.width, inner_h - seam_y).to_image(),
+                crop_imm(&curr, 0, top_b + seam_y, self.width, inner_h - seam_y).to_image(),
             );
             self.current_y = dy as i32;
             self.max_y = dy as i32;
+            self.last_step_dy = dy as i32;
             self.last_frame = curr;
             self.frame_count += 1;
             return FrameOutcome::Advanced;
@@ -608,14 +733,15 @@ impl PanoramicStitcher {
         let top_b = self.static_top.unwrap_or(0);
         let bot_b = self.static_bottom.unwrap_or(0);
         let inner_h = self.height.saturating_sub(top_b + bot_b);
-        let inner_prev = crop_imm(&self.last_frame, 0, top_b, self.width, inner_h).to_image();
-        let inner_curr = crop_imm(&curr, 0, top_b, self.width, inner_h).to_image();
-
         let clean_h = self.seam_y.saturating_sub(self.safe_top);
-        let clean_prev = crop_imm(&inner_prev, 0, self.safe_top, self.width, clean_h).to_image();
-        let clean_curr = crop_imm(&inner_curr, 0, self.safe_top, self.width, clean_h).to_image();
+        let clean_y0 = top_b + self.safe_top;
 
-        let delta = match find_signed_scroll_delta(&clean_prev, &clean_curr) {
+        let delta = match find_signed_scroll_delta_sub(
+            &self.last_frame,
+            &curr,
+            clean_y0,
+            clean_h,
+        ) {
             SignedScrollDetection::Delta(delta) => delta,
             SignedScrollDetection::NoChange | SignedScrollDetection::Invalid => {
                 return FrameOutcome::Skipped
@@ -626,25 +752,32 @@ impl PanoramicStitcher {
             return FrameOutcome::TooFast;
         }
 
-        self.current_y = (self.current_y + delta).max(0);
-        self.last_frame = curr;
+        self.last_step_dy = delta;
+        let next_y = (self.current_y + delta).max(0);
 
-        if self.current_y > self.max_y {
-            let new_dy = (self.current_y - self.max_y) as u32;
+        if next_y > self.max_y {
+            let new_dy = (next_y - self.max_y) as u32;
             if new_dy <= clean_h {
                 if self.current_height().saturating_add(new_dy) > MAX_STITCH_HEIGHT {
                     return FrameOutcome::LimitReached;
                 }
-                self.body_slices
-                    .push(crop_imm(&inner_curr, 0, self.seam_y - new_dy, self.width, new_dy).to_image());
-                self.tail_slice = Some(
-                    crop_imm(&inner_curr, 0, self.seam_y, self.width, inner_h - self.seam_y).to_image(),
+                self.body_slices.push(
+                    crop_imm(&curr, 0, top_b + self.seam_y - new_dy, self.width, new_dy)
+                        .to_image(),
                 );
-                self.max_y = self.current_y;
+                self.tail_slice = Some(
+                    crop_imm(&curr, 0, top_b + self.seam_y, self.width, inner_h - self.seam_y)
+                        .to_image(),
+                );
+                self.current_y = next_y;
+                self.max_y = next_y;
+                self.last_frame = curr;
                 self.frame_count += 1;
                 return FrameOutcome::Advanced;
             }
         }
+        self.current_y = next_y;
+        self.last_frame = curr;
         FrameOutcome::Skipped
     }
 
@@ -820,5 +953,58 @@ mod tests {
         assert_eq!(st.add_frame(make_win(80)), FrameOutcome::Advanced);
         assert_eq!(st.add_frame(make_win(160)), FrameOutcome::Advanced);
         assert_eq!(st.frame_count, 3);
+    }
+
+    #[test]
+    fn point_in_rect_checks_bounds_strictly() {
+        assert!(point_in_rect(100, 200, 100, 200, 300, 400));
+        assert!(point_in_rect(250, 400, 100, 200, 300, 400));
+        assert!(point_in_rect(399, 599, 100, 200, 300, 400));
+        assert!(!point_in_rect(99, 200, 100, 200, 300, 400));
+        assert!(!point_in_rect(400, 200, 100, 200, 300, 400));
+        assert!(!point_in_rect(100, 600, 100, 200, 300, 400));
+        assert!(!point_in_rect(100, 200, 100, 200, 0, 400));
+    }
+
+    #[test]
+    fn fast_overlap_governed_steps_produce_identical_panorama_to_slow_steps() {
+        let mut doc = RgbImage::from_pixel(280, 1100, Rgb([18, 22, 30]));
+        for i in 0..42u32 {
+            let y = i * 25;
+            let x1 = 16 + (i * 29) % 95;
+            let x2 = 155 + (i * 13) % 90;
+            let c = Rgb([
+                (170 + (i * 17) % 80) as u8,
+                (180 + (i * 11) % 70) as u8,
+                235,
+            ]);
+            fill_rect(&mut doc, x1, y + 5, x2, y + 17, c);
+        }
+
+        let make_win = |sy: u32| -> RgbImage {
+            let mut f = RgbImage::from_pixel(280, 340, Rgb([18, 22, 30]));
+            fill_rect(&mut f, 0, 0, 280, 36, Rgb([38, 44, 58])); // sticky header
+            let body = crop_imm(&doc, 0, sy, 280, 250).to_image();
+            image::imageops::overlay(&mut f, &body, 0, 36);
+            fill_rect(&mut f, 0, 286, 280, 340, Rgb([30, 34, 45])); // sticky footer
+            f
+        };
+
+        // Slow scroll (30px per frame -> 20 frames to y=600)
+        let mut slow = PanoramicStitcher::new(make_win(0));
+        for sy in (30..=600).step_by(30) {
+            assert_eq!(slow.add_frame(make_win(sy)), FrameOutcome::Advanced);
+        }
+        let img_slow = slow.build_image();
+
+        // Fast 3x overlap-governed scroll (75px first calibration step, then ~85-95px steps to y=600)
+        let mut fast = PanoramicStitcher::new(make_win(0));
+        for &sy in &[60u32, 150, 240, 330, 420, 510, 600] {
+            assert_eq!(fast.add_frame(make_win(sy)), FrameOutcome::Advanced);
+        }
+        let img_fast = fast.build_image();
+
+        assert_eq!(img_slow.dimensions(), img_fast.dimensions());
+        assert_eq!(img_slow.as_raw(), img_fast.as_raw());
     }
 }

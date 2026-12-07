@@ -160,7 +160,7 @@ window.addEventListener("resize", resizeCanvas);
     imgH = data.height;
     if (data.mode === "scroll") {
       banner.textContent =
-        "Select the area, then scroll slowly (keep overlap) and press Stop";
+        "Select the area, then scroll manually or click Auto Scroll, and press Stop";
     }
     bgImg = new Image();
     bgImg.onload = resizeCanvas;

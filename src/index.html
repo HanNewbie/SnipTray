@@ -1,160 +1,429 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SnipTray — Screen Capture & Editor</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
+
 <body>
   <div class="app-shell">
-    <!-- 1. Top Header & Capture Bar -->
+    <!-- 1. Top Studio Header -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
-          <div class="brand-icon">ST</div>
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5.5 2.5H3.5a1 1 0 0 0-1 1v2" />
+              <path d="M10.5 2.5h2a1 1 0 0 1 1 1v2" />
+              <path d="M5.5 13.5H3.5a1 1 0 0 1-1-1v-2" />
+              <path d="M10.5 13.5h2a1 1 0 0 0 1-1v-2" />
+              <circle cx="8" cy="8" r="2.2" fill="#e5484d" stroke="none" />
+            </svg>
+          </div>
           <span class="brand-name">SnipTray</span>
         </div>
 
-        <button id="btn-region" class="btn btn-accent" title="Capture selected region">
-          <span class="ico">＋</span> Region
-        </button>
-        <button id="btn-scroll" class="btn btn-surface" title="Manual panoramic scroll capture">
-          <span class="ico">↕</span> Scroll
-        </button>
-        <button id="btn-fullscreen" class="btn btn-surface" title="Capture entire screen">
-          <span class="ico">▢</span> Fullscreen
-        </button>
+        <div class="capture-group">
+          <button id="btn-region" class="btn btn-accent" title="Capture selected region">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 2.5H3.5a1 1 0 0 0-1 1V5" />
+              <path d="M11 2.5h1.5a1 1 0 0 1 1 1V5" />
+              <path d="M5 13.5H3.5a1 1 0 0 1-1-1V11" />
+              <path d="M11 13.5h1.5a1 1 0 0 0 1-1V11" />
+              <path d="M8 5.5v5M5.5 8h5" />
+            </svg>
+            <span>Region</span>
+          </button>
+          <button id="btn-scroll" class="btn btn-surface" title="Panoramic scroll capture">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 2.5v11" />
+              <path d="M5.2 5.2L8 2.5l2.8 2.7" />
+              <path d="M5.2 10.8L8 13.5l2.8-2.7" />
+            </svg>
+            <span>Scroll</span>
+          </button>
+          <button id="btn-fullscreen" class="btn btn-surface" title="Capture entire screen">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+              stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="12" height="8.5" rx="1.2" />
+              <path d="M5.5 13.5h5M8 11.5v2" />
+            </svg>
+            <span>Fullscreen</span>
+          </button>
+        </div>
+
+        <div class="delay-pill-group" id="delay-group" title="Capture Delay Timer">
+          <svg class="ico-xs delay-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="8" cy="8.5" r="5.5" />
+            <path d="M8 5.5v3.2l2 1.3M6.5 1.5h3" />
+          </svg>
+          <button type="button" class="delay-opt active" data-delay="0">0s</button>
+          <button type="button" class="delay-opt" data-delay="3">3s</button>
+          <button type="button" class="delay-opt" data-delay="5">5s</button>
+        </div>
 
         <div class="divider"></div>
 
         <button id="btn-open" class="btn btn-ghost" title="Open existing image (Ctrl+O)">
-          Open
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.2 4.5a1 1 0 0 1 1-1h3l1.4 1.5h5.2a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1V4.5z" />
+          </svg>
+          <span class="btn-label">Open</span>
         </button>
       </div>
 
       <div class="topbar-right">
-        <button id="btn-undo" class="btn btn-icon" title="Undo (Ctrl+Z)">↶</button>
-        <button id="btn-redo" class="btn btn-icon" title="Redo (Ctrl+Y)">↷</button>
+        <div class="ocr-split" id="ocr-split">
+          <button id="btn-ocr" class="btn btn-surface ocr-main-btn" title="Extract Text (O) — runs in selected mode (Image or Box)">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.5 2.5H3a1 1 0 0 0-1 1V5M11.5 2.5H13a1 1 0 0 1 1 1V5M4.5 13.5H3a1 1 0 0 1-1-1V11M11.5 13.5H13a1 1 0 0 0 1-1V11" />
+              <path d="M5 6h6M5 8.5h6M5 11h3.8" />
+            </svg>
+            <span>OCR</span>
+          </button>
+          <div class="ocr-mode-toggle" title="Choose OCR mode: Direct on Image vs Text Box">
+            <button type="button" id="ocr-mode-image" class="ocr-mode-opt active" data-ocr-mode="image" title="Direct on Image: click or drag over text on screenshot to copy immediately">Image</button>
+            <button type="button" id="ocr-mode-box" class="ocr-mode-opt" data-ocr-mode="box" title="Text Box: open editable text dialog">Box</button>
+          </div>
+        </div>
+
+        <button id="btn-guide" class="btn btn-ghost" title="Interactive Usage Guide (F1 or ?)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="8" cy="8" r="5.8" />
+            <path d="M6.4 6.2a1.7 1.7 0 0 1 3.2.6c0 1.1-1.6 1.4-1.6 2.4" />
+            <circle cx="8" cy="11.5" r="0.6" fill="currentColor" stroke="none" />
+          </svg>
+          <span class="btn-label">Guide</span>
+        </button>
+
+        <button id="btn-settings" class="btn btn-icon" title="Settings & Global Hotkeys" aria-label="Settings">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="8" cy="8" r="2.2" />
+            <path d="M13.2 9.1a1 1 0 0 0 .2 1.1l.1.1a1.2 1.2 0 1 1-1.7 1.7l-.1-.1a1 1 0 0 0-1.1-.2 1 1 0 0 0-.6.9V13a1.2 1.2 0 1 1-2.4 0v-.2a1 1 0 0 0-.6-.9 1 1 0 0 0-1.1.2l-.1.1a1.2 1.2 0 1 1-1.7-1.7l.1-.1a1 1 0 0 0 .2-1.1 1 1 0 0 0-.9-.6H3a1.2 1.2 0 1 1 0-2.4h.2a1 1 0 0 0 .9-.6 1 1 0 0 0-.2-1.1l-.1-.1a1.2 1.2 0 1 1 1.7-1.7l.1.1a1 1 0 0 0 1.1.2 1 1 0 0 0 .6-.9V3a1.2 1.2 0 1 1 2.4 0v.2a1 1 0 0 0 .6.9 1 1 0 0 0 1.1-.2l.1-.1a1.2 1.2 0 1 1 1.7 1.7l-.1.1a1 1 0 0 0-.2 1.1 1 1 0 0 0 .9.6h.2a1.2 1.2 0 1 1 0 2.4h-.2a1 1 0 0 0-.9.6z" />
+          </svg>
+        </button>
+
+        <div class="divider"></div>
+
+        <div class="history-group">
+          <button id="btn-undo" class="btn btn-icon" title="Undo (Ctrl+Z)" aria-label="Undo">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.5 6.5H10a3.5 3.5 0 1 1 0 7H7.5" />
+              <path d="M6.5 4L4 6.5 6.5 9" />
+            </svg>
+          </button>
+          <button id="btn-redo" class="btn btn-icon" title="Redo (Ctrl+Y)" aria-label="Redo">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11.5 6.5H6a3.5 3.5 0 1 0 0 7h2.5" />
+              <path d="M9.5 4L12 6.5 9.5 9" />
+            </svg>
+          </button>
+        </div>
 
         <div class="divider"></div>
 
         <button id="btn-copy" class="btn btn-primary" title="Copy image to clipboard (Ctrl+C)">
-          Copy
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5.5" y="5.5" width="8" height="8" rx="1.2" />
+            <path d="M10.5 5.5V3.7a1.2 1.2 0 0 0-1.2-1.2H3.7a1.2 1.2 0 0 0-1.2 1.2v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8" />
+          </svg>
+          <span>Copy</span>
         </button>
         <button id="btn-save" class="btn btn-surface" title="Save image as PNG/JPEG (Ctrl+S)">
-          Save
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 2.5v7.5" />
+            <path d="M5.2 7.5L8 10.3l2.8-2.8" />
+            <path d="M2.5 11.5v1.3a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1.3" />
+          </svg>
+          <span>Save</span>
         </button>
       </div>
     </header>
 
-    <!-- 2. Tool Gallery & Zoom Bar -->
+    <!-- 2. Annotation Toolbar & Zoom Strip -->
     <nav class="toolbar">
       <div class="tool-group" id="tool-group">
-        <button class="tool-btn active" data-tool="arrow" title="Arrow (A)">↗ Arrow</button>
-        <button class="tool-btn" data-tool="rect" title="Rectangle (R)">▢ Rect</button>
-        <button class="tool-btn" data-tool="ellipse" title="Oval (E)">◯ Oval</button>
-        <button class="tool-btn" data-tool="line" title="Line (L)">╱ Line</button>
-        <button class="tool-btn" data-tool="pen" title="Freehand Pen (P)">✎ Pen</button>
-        <button class="tool-btn" data-tool="highlight" title="Highlighter (H)">▬ Highlight</button>
-        <button class="tool-btn" data-tool="text" title="Text (T)">T Text</button>
-        <button class="tool-btn" data-tool="step" title="Numbered Step Badge (S)">① Step</button>
-        <button class="tool-btn" data-tool="blur" title="Blur / Pixelate (B)">▦ Blur</button>
-        <button class="tool-btn" data-tool="crop" title="Crop Image (C)">✂ Crop</button>
+        <button class="tool-btn" data-tool="select" title="Select / Move / Delete (V)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3.5 2.5l9 4.5-4 1.5-1.5 4-3.5-10z" />
+          </svg>
+          <span>Select</span>
+        </button>
+        <button class="tool-btn active" data-tool="arrow" title="Arrow (A)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3.5 12.5L12.5 3.5" />
+            <path d="M6.5 3.5h6v6" />
+          </svg>
+          <span>Arrow</span>
+        </button>
+        <button class="tool-btn" data-tool="rect" title="Rectangle (R)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+            stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2.5" y="3.5" width="11" height="9" rx="1.2" />
+          </svg>
+          <span>Rect</span>
+        </button>
+        <button class="tool-btn" data-tool="ellipse" title="Oval (E)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <ellipse cx="8" cy="8" rx="5.5" ry="4.2" />
+          </svg>
+          <span>Oval</span>
+        </button>
+        <button class="tool-btn" data-tool="line" title="Line (L)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+            stroke-linecap="round">
+            <path d="M3 13L13 3" />
+          </svg>
+          <span>Line</span>
+        </button>
+        <button class="tool-btn" data-tool="pen" title="Freehand Pen (P)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11.2 2.6l2.2 2.2-7.6 7.6-2.9.7.7-2.9 7.6-7.6z" />
+          </svg>
+          <span>Pen</span>
+        </button>
+        <button class="tool-btn" data-tool="highlight" title="Highlighter (H)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.5 13h11" />
+            <rect x="3" y="4.5" width="10" height="4.5" rx="1" fill="currentColor" fill-opacity="0.22" />
+          </svg>
+          <span>Highlight</span>
+        </button>
+        <button class="tool-btn" data-tool="text" title="Text (T)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3.5 3.5h9M8 3.5v9.5M5.8 13h4.4" />
+          </svg>
+          <span>Text</span>
+        </button>
+        <button class="tool-btn" data-tool="callout" title="Callout / Speech Bubble (K)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 3h10a1 1 0 0 1 1 1v5.8a1 1 0 0 1-1 1H7.4l-3.2 2.7v-2.7H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
+          </svg>
+          <span>Callout</span>
+        </button>
+        <button class="tool-btn" data-tool="step" title="Numbered Step Badge (S)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="8" cy="8" r="5.5" />
+            <path d="M7.2 6l1.1-.8v5.3" />
+          </svg>
+          <span>Step</span>
+        </button>
+        <button class="tool-btn" data-tool="blur" title="Blur / Pixelate (B)">
+          <svg class="ico" viewBox="0 0 16 16" fill="currentColor">
+            <rect x="2.5" y="2.5" width="3" height="3" rx="0.5" opacity="0.9" />
+            <rect x="6.5" y="2.5" width="3" height="3" rx="0.5" opacity="0.45" />
+            <rect x="10.5" y="2.5" width="3" height="3" rx="0.5" opacity="0.9" />
+            <rect x="2.5" y="6.5" width="3" height="3" rx="0.5" opacity="0.45" />
+            <rect x="6.5" y="6.5" width="3" height="3" rx="0.5" opacity="0.9" />
+            <rect x="10.5" y="6.5" width="3" height="3" rx="0.5" opacity="0.45" />
+            <rect x="2.5" y="10.5" width="3" height="3" rx="0.5" opacity="0.9" />
+            <rect x="6.5" y="10.5" width="3" height="3" rx="0.5" opacity="0.45" />
+            <rect x="10.5" y="10.5" width="3" height="3" rx="0.5" opacity="0.9" />
+          </svg>
+          <span>Blur</span>
+        </button>
+        <button class="tool-btn" data-tool="crop" title="Crop Image (C)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.5 2v9.5H14" />
+            <path d="M2 4.5h9.5V14" />
+          </svg>
+          <span>Crop</span>
+        </button>
       </div>
 
       <div class="zoom-pill">
-        <button id="btn-zoom-out" class="zoom-btn" title="Zoom Out (Ctrl+-)">−</button>
+        <button id="btn-zoom-out" class="zoom-btn" title="Zoom Out (Ctrl+-)" aria-label="Zoom out">−</button>
         <span id="zoom-label" class="zoom-label">Fit</span>
-        <button id="btn-zoom-in" class="zoom-btn" title="Zoom In (Ctrl++)">+</button>
+        <button id="btn-zoom-in" class="zoom-btn" title="Zoom In (Ctrl++)" aria-label="Zoom in">+</button>
         <button id="btn-zoom-fit" class="zoom-btn zoom-fit" title="Fit to Window (Ctrl+0)">Fit</button>
       </div>
     </nav>
 
-    <!-- 3. Main Workspace (Scrollable Canvas + Inspector Sidebar) -->
+    <!-- 3. Main Workspace (Scrollable Canvas + Flat Inspector) -->
     <main class="workspace">
-      <section class="canvas-viewport" id="canvas-viewport">
-        <!-- Empty Welcome Card -->
-        <div class="empty-state" id="empty-state">
-          <div class="empty-card">
-            <div class="brand-icon brand-icon-lg">ST</div>
-            <h1>SnipTray</h1>
-            <p>Capture, annotate, and copy screenshots in seconds.</p>
-            <div class="empty-actions">
-              <button class="btn btn-accent" id="empty-region">＋ Capture Region</button>
-              <button class="btn btn-surface" id="empty-scroll">↕ Scroll Capture</button>
-            </div>
-            <div class="empty-hints">
-              <span>Ctrl+C Copy</span> · <span>Ctrl+S Save</span> · <span>Ctrl+Z Undo</span> · <span>A/R/E/T/S/B/C Tools</span>
-            </div>
+      <div class="canvas-column">
+        <!-- Floating On-Image Live OCR Bar (pinned above canvas viewport) -->
+        <div id="ocr-live-bar" class="ocr-live-bar hidden">
+          <span class="guide-badge">LIVE OCR</span>
+          <div class="ocr-live-actions">
+            <button type="button" id="ocr-live-copy-sel" class="btn btn-xs btn-primary" disabled>Copy Selected</button>
+            <button type="button" id="ocr-live-copy-all" class="btn btn-xs btn-surface">Copy All</button>
+            <button type="button" id="ocr-live-open-box" class="btn btn-xs btn-surface">Open Box</button>
+            <button type="button" id="ocr-live-exit" class="btn btn-xs btn-ghost">Done</button>
           </div>
         </div>
 
-        <!-- Lazy-load placeholder for recent captures -->
-        <div class="canvas-loading hidden" id="canvas-loading">
-          <div class="spinner"></div>
-          <span>Loading full-resolution capture…</span>
-        </div>
+        <!-- Floating Copy Popover near blocked text -->
+        <button type="button" id="ocr-sel-copy-pop" class="ocr-sel-copy-pop hidden" title="Copy selected text (Ctrl+C)">
+          <svg class="ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5.5" y="5.5" width="8" height="8" rx="1.2" />
+            <path d="M10.5 5.5V3.7a1.2 1.2 0 0 0-1.2-1.2H3.7a1.2 1.2 0 0 0-1.2 1.2v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8" />
+          </svg>
+          <span>Copy</span>
+        </button>
 
-        <!-- Scrollable Stage -->
-        <div class="canvas-stage hidden" id="canvas-stage">
-          <canvas id="editor-canvas"></canvas>
-        </div>
-      </section>
+        <section class="canvas-viewport" id="canvas-viewport">
+          <!-- Empty State -->
+          <div class="empty-state" id="empty-state">
+            <div class="empty-card">
+              <div class="empty-badge">
+                <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5.5 2.5H3.5a1 1 0 0 0-1 1v2" />
+                  <path d="M10.5 2.5h2a1 1 0 0 1 1 1v2" />
+                  <path d="M5.5 13.5H3.5a1 1 0 0 1-1-1v-2" />
+                  <path d="M10.5 13.5h2a1 1 0 0 0 1-1v-2" />
+                  <circle cx="8" cy="8" r="2" fill="#e5484d" stroke="none" />
+                </svg>
+              </div>
+              <h1>No capture loaded</h1>
+              <p>Select a screen region, start a panoramic scroll capture, or drop an image file onto this canvas.</p>
+              <div class="empty-actions">
+                <button class="btn btn-accent" id="empty-region">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M5 2.5H3.5a1 1 0 0 0-1 1V5" />
+                    <path d="M11 2.5h1.5a1 1 0 0 1 1 1V5" />
+                    <path d="M5 13.5H3.5a1 1 0 0 1-1-1V11" />
+                    <path d="M11 13.5h1.5a1 1 0 0 0 1-1V11" />
+                    <path d="M8 5.5v5M5.5 8h5" />
+                  </svg>
+                  <span>Capture Region</span>
+                </button>
+                <button class="btn btn-surface" id="empty-scroll">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8 2.5v11" />
+                    <path d="M5.2 5.2L8 2.5l2.8 2.7" />
+                    <path d="M5.2 10.8L8 13.5l2.8-2.7" />
+                  </svg>
+                  <span>Scroll Capture</span>
+                </button>
+                <button class="btn btn-ghost" id="empty-guide" title="Open Interactive Guide (F1)">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="8" cy="8" r="5.8" />
+                    <path d="M6.4 6.2a1.7 1.7 0 0 1 3.2.6c0 1.1-1.6 1.4-1.6 2.4" />
+                    <circle cx="8" cy="11.5" r="0.6" fill="currentColor" stroke="none" />
+                  </svg>
+                  <span>How to Use</span>
+                </button>
+              </div>
+              <div class="empty-hints">
+                <span><kbd>Ctrl</kbd>+<kbd>C</kbd> Copy</span>
+                <span><kbd>Ctrl</kbd>+<kbd>S</kbd> Save</span>
+                <span><kbd>Ctrl</kbd>+<kbd>Z</kbd> Undo</span>
+                <span><kbd>A</kbd>–<kbd>C</kbd> Tools</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Lazy-load placeholder for recent captures -->
+          <div class="canvas-loading hidden" id="canvas-loading">
+            <div class="spinner"></div>
+            <span>Loading full-resolution capture…</span>
+          </div>
+
+          <!-- Scrollable Stage -->
+          <div class="canvas-stage hidden" id="canvas-stage">
+            <div class="canvas-inner" id="canvas-inner">
+              <canvas id="editor-canvas"></canvas>
+              <div id="ocr-text-layer" class="ocr-text-layer hidden"></div>
+            </div>
+          </div>
+        </section>
+      </div>
 
       <!-- Right Inspector Sidebar -->
       <aside class="inspector">
-        <div class="card">
-          <div class="card-title">TOOL STYLE</div>
+        <section class="inspector-section">
+          <div class="section-title">TOOL STYLE</div>
           <div class="row-between">
             <span class="field-label">Color</span>
             <span id="active-color-chip" class="color-chip"></span>
           </div>
           <div class="swatch-grid" id="swatch-grid"></div>
           <label class="custom-color-btn">
-            <span>Custom Color</span>
+            <span>Custom color</span>
             <input type="color" id="custom-color-input" value="#f43f5e" />
           </label>
 
-          <div class="row-between mt-12">
-            <span class="field-label">Size / Thickness</span>
+          <div class="row-between mt-14">
+            <span class="field-label">Stroke size</span>
             <span id="size-value" class="value-badge">4 px</span>
           </div>
           <input type="range" id="stroke-slider" min="1" max="18" value="4" class="range-slider" />
-        </div>
+        </section>
 
-        <div class="card">
-          <div class="card-title">STEP BADGE</div>
+        <section class="inspector-section">
+          <div class="section-title">STEP BADGE</div>
           <div class="row-between">
             <span id="step-counter-label" class="step-next">Next: #1</span>
             <button id="btn-reset-step" class="btn btn-xs btn-surface">Reset</button>
           </div>
-        </div>
+        </section>
 
-        <div class="card">
-          <div class="card-title">CANVAS</div>
-          <button id="btn-clear-annotations" class="btn btn-surface btn-full">Clear Annotations</button>
+        <section class="inspector-section">
+          <div class="section-title">CANVAS</div>
+          <div class="btn-stack">
+            <button id="btn-delete-ann" class="btn btn-surface btn-full" disabled>Delete Selected</button>
+            <button id="btn-reset-crop" class="btn btn-surface btn-full" disabled>Reset Crop</button>
+            <button id="btn-clear-annotations" class="btn btn-surface btn-full">Clear Annotations</button>
+          </div>
           <label class="toggle-row">
-            <input type="checkbox" id="chk-auto-copy" checked />
-            <span>Auto-copy after capture</span>
+            <span>Beautify frame</span>
+            <span class="switch">
+              <input type="checkbox" id="chk-beautify" />
+              <span class="slider"></span>
+            </span>
           </label>
-        </div>
+          <label class="toggle-row">
+            <span>Auto-copy after capture</span>
+            <span class="switch">
+              <input type="checkbox" id="chk-auto-copy" checked />
+              <span class="slider"></span>
+            </span>
+          </label>
+        </section>
 
-        <div class="card details-card">
-          <div class="card-title">DETAILS</div>
+        <section class="inspector-section details-section">
+          <div class="section-title">DETAILS</div>
           <div id="details-text" class="details-text">
             No capture loaded.<br />Use Region or Scroll to start.
           </div>
-        </div>
+        </section>
       </aside>
     </main>
 
-    <!-- 4. Bottom Recent Captures Tray -->
+    <!-- 4. Bottom Recent Captures Filmstrip -->
     <footer class="tray-section">
       <div class="tray-header">
         <div class="tray-header-left">
           <span id="tray-count" class="tray-title">RECENT CAPTURES (0)</span>
-          <button id="btn-clear-recent" class="btn btn-xs btn-danger-ghost">🗑 Clear Recent</button>
+          <button id="btn-clear-recent" class="btn btn-xs btn-danger-ghost">
+            <svg class="ico-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 4.5h10M6.2 4.5V3h3.6v1.5M4.5 4.5l.7 8.2a1 1 0 0 0 1 .9h3.6a1 1 0 0 0 1-.9l.7-8.2" />
+            </svg>
+            <span>Clear Recent</span>
+          </button>
         </div>
         <div id="status-pill" class="status-pill">● Ready</div>
       </div>
@@ -164,18 +433,140 @@
     </footer>
   </div>
 
-  <!-- Inline Text Annotation Modal -->
+  <!-- Inline Text / Callout Annotation Modal -->
   <div id="text-modal" class="modal-backdrop hidden">
     <div class="modal-card">
-      <div class="modal-title">Add Text Annotation</div>
+      <div id="text-modal-title" class="modal-title">Add Text Annotation</div>
       <input type="text" id="text-modal-input" class="modal-input" placeholder="Type annotation text..." />
       <div class="modal-actions">
         <button id="text-modal-cancel" class="btn btn-ghost">Cancel</button>
-        <button id="text-modal-ok" class="btn btn-primary">Add Text</button>
+        <button id="text-modal-ok" class="btn btn-primary">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- OCR Extracted Text Modal -->
+  <div id="ocr-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="row-between mb-10">
+        <div class="modal-title mb-0">Extracted Text (Windows OCR)</div>
+        <span id="ocr-meta" class="guide-demo-meta">0 chars</span>
+      </div>
+      <textarea id="ocr-textarea" class="modal-textarea" rows="8" placeholder="Recognizing text..."></textarea>
+      <div class="modal-actions modal-actions-split">
+        <button id="ocr-switch-live" type="button" class="btn btn-surface">Select on Image</button>
+        <div class="ocr-box-right-btns">
+          <button id="ocr-close" class="btn btn-ghost">Close</button>
+          <button id="ocr-copy" class="btn btn-primary">Copy Text</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings & Global Hotkeys Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="row-between mb-10">
+        <div class="modal-title mb-0">Settings &amp; Global Hotkeys</div>
+        <button id="set-hk-reset" type="button" class="btn btn-xs btn-surface">Reset Defaults</button>
+      </div>
+
+      <label class="toggle-row mt-0 mb-10">
+        <span>Enable system-wide global hotkeys</span>
+        <span class="switch">
+          <input type="checkbox" id="set-hk-enabled" checked />
+          <span class="slider"></span>
+        </span>
+      </label>
+
+      <div class="settings-grid">
+        <label class="settings-row">
+          <span>Region Capture Hotkey</span>
+          <input type="text" id="set-hk-region" class="hk-input" readonly title="Click and press shortcut keys (Backspace to clear)" />
+        </label>
+        <label class="settings-row">
+          <span>Scroll Capture Hotkey</span>
+          <input type="text" id="set-hk-scroll" class="hk-input" readonly title="Click and press shortcut keys (Backspace to clear)" />
+        </label>
+        <label class="settings-row">
+          <span>Fullscreen Hotkey</span>
+          <input type="text" id="set-hk-fullscreen" class="hk-input" readonly title="Click and press shortcut keys (Backspace to clear)" />
+        </label>
+        <label class="settings-row">
+          <span>Default Save Format</span>
+          <select id="set-format" class="settings-select">
+            <option value="png">PNG (Lossless)</option>
+            <option value="jpg">JPEG (Compact)</option>
+          </select>
+        </label>
+        <label class="settings-row">
+          <span>Max Recent Captures</span>
+          <select id="set-max-recent" class="settings-select">
+            <option value="10">10 items</option>
+            <option value="20">20 items</option>
+            <option value="35">35 items</option>
+            <option value="50">50 items</option>
+          </select>
+        </label>
+      </div>
+      <div id="settings-hint" class="settings-hint">Click any hotkey box and press a key combo (e.g. Ctrl+Shift+A or PrintScreen). Press Backspace to disable.</div>
+
+      <div class="modal-actions">
+        <button id="settings-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="settings-save" class="btn btn-primary">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Usage Guide Modal -->
+  <div id="guide-modal" class="modal-backdrop hidden">
+    <div class="guide-shell" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+      <div class="guide-header">
+        <div class="guide-title-wrap">
+          <span class="guide-badge">GUIDE</span>
+          <h2 id="guide-title">SnipTray Interactive Walkthrough</h2>
+        </div>
+        <button id="guide-close" class="btn btn-icon" title="Close Guide (Esc)" aria-label="Close">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="guide-layout">
+        <aside class="guide-nav" id="guide-nav">
+          <button class="guide-tab active" data-tab="capture">
+            <span class="guide-tab-num">01</span>
+            <span class="guide-tab-label">Capture Modes</span>
+          </button>
+          <button class="guide-tab" data-tab="scroll">
+            <span class="guide-tab-num">02</span>
+            <span class="guide-tab-label">Auto-Scroll</span>
+          </button>
+          <button class="guide-tab" data-tab="tools">
+            <span class="guide-tab-num">03</span>
+            <span class="guide-tab-label">Annotation Tools</span>
+          </button>
+          <button class="guide-tab" data-tab="shortcuts">
+            <span class="guide-tab-num">04</span>
+            <span class="guide-tab-label">Shortcuts &amp; Export</span>
+          </button>
+        </aside>
+
+        <section class="guide-content" id="guide-body"></section>
+      </div>
+
+      <div class="guide-footer">
+        <span id="guide-step-indicator" class="guide-step-indicator">Step 1 of 4</span>
+        <div class="guide-footer-actions">
+          <button id="guide-prev" class="btn btn-surface">Prev</button>
+          <button id="guide-next" class="btn btn-primary">Next</button>
+        </div>
       </div>
     </div>
   </div>
 
   <script src="app.js"></script>
 </body>
+
 </html>

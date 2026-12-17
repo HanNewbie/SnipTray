@@ -1,10 +1,16 @@
 use image::imageops::crop_imm;
 use image::{Rgb, RgbImage};
-use windows_sys::Win32::Foundation::POINT;
-use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+use serde::Serialize;
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
+use windows_sys::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    EnumDisplayMonitors, GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, DIB_RGB_COLORS, HDC, HMONITOR, SRCCOPY,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -12,7 +18,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, SetCursorPos, SM_CXSCREEN, SM_CYSCREEN,
+    EnumWindows, GetClassNameW, GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetCursorPos, GWL_EXSTYLE,
+    SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 pub fn enable_dpi_awareness() {
@@ -97,9 +106,200 @@ pub fn capture_rect(x: i32, y: i32, width: i32, height: i32) -> Result<RgbImage,
     }
 }
 
+/// Returns the virtual desktop bounds `(x, y, width, height)` in physical screen pixels
+/// spanning all connected monitors.
+pub fn virtual_screen_bounds() -> (i32, i32, i32, i32) {
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if vw > 0 && vh > 0 {
+            (vx, vy, vw, vh)
+        } else {
+            (0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct MonitorRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WindowSnapRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub title: String,
+}
+
+unsafe extern "system" fn monitor_enum_proc(
+    _hmonitor: HMONITOR,
+    _hdc: HDC,
+    lprc: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    if !lprc.is_null() && lparam != 0 {
+        let rc = *lprc;
+        let w = rc.right - rc.left;
+        let h = rc.bottom - rc.top;
+        if w > 0 && h > 0 {
+            let list = &mut *(lparam as *mut Vec<MonitorRect>);
+            list.push(MonitorRect {
+                x: rc.left,
+                y: rc.top,
+                width: w,
+                height: h,
+            });
+        }
+    }
+    1
+}
+
+/// Enumerate physical bounds of every connected display monitor so each monitor
+/// gets its own native-DPI overlay window without cross-DPI scaling drift.
+pub fn enumerate_monitors() -> Vec<MonitorRect> {
+    let mut monitors: Vec<MonitorRect> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(monitor_enum_proc),
+            (&mut monitors as *mut Vec<MonitorRect>) as LPARAM,
+        );
+    }
+    if monitors.is_empty() {
+        let (vx, vy, vw, vh) = virtual_screen_bounds();
+        monitors.push(MonitorRect {
+            x: vx,
+            y: vy,
+            width: vw,
+            height: vh,
+        });
+    }
+    monitors
+}
+
+struct WindowEnumCtx {
+    own_pid: u32,
+    out: Vec<WindowSnapRect>,
+}
+
+unsafe extern "system" fn window_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if lparam == 0 || hwnd.is_null() {
+        return 1;
+    }
+    if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        return 1;
+    }
+    let ctx = &mut *(lparam as *mut WindowEnumCtx);
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == ctx.own_pid {
+        return 1;
+    }
+
+    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if (ex_style & WS_EX_TOOLWINDOW) != 0 || (ex_style & WS_EX_TRANSPARENT) != 0 {
+        return 1;
+    }
+
+    let mut cloaked: u32 = 0;
+    if DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED as u32,
+        (&mut cloaked as *mut u32) as *mut _,
+        std::mem::size_of::<u32>() as u32,
+    ) == 0
+        && cloaked != 0
+    {
+        return 1;
+    }
+
+    let mut cls_buf = [0u16; 64];
+    let cls_len = GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+    if cls_len > 0 {
+        let cls = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+        if matches!(
+            cls.as_str(),
+            "Progman" | "WorkerW" | "Windows.UI.Core.CoreWindow"
+        ) {
+            return 1;
+        }
+    }
+
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let dwm_ok = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+        (&mut rc as *mut RECT) as *mut _,
+        std::mem::size_of::<RECT>() as u32,
+    ) == 0;
+    if !dwm_ok && GetWindowRect(hwnd, &mut rc) == 0 {
+        return 1;
+    }
+
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if w < 48 || h < 32 {
+        return 1;
+    }
+
+    let mut title_buf = [0u16; 160];
+    let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+    let title = if title_len > 0 {
+        String::from_utf16_lossy(&title_buf[..title_len as usize])
+            .trim()
+            .to_string()
+    } else {
+        String::new()
+    };
+
+    ctx.out.push(WindowSnapRect {
+        x: rc.left,
+        y: rc.top,
+        width: w,
+        height: h,
+        title,
+    });
+    1
+}
+
+/// Snapshot visible top-level windows in front-to-back Z-order for 1-click Window Snap.
+pub fn enumerate_visible_windows() -> Vec<WindowSnapRect> {
+    let mut ctx = WindowEnumCtx {
+        own_pid: unsafe { GetCurrentProcessId() },
+        out: Vec::with_capacity(24),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(window_enum_proc),
+            (&mut ctx as *mut WindowEnumCtx) as LPARAM,
+        );
+    }
+    ctx.out
+}
+
+pub fn capture_virtual_desktop() -> Result<(RgbImage, i32, i32), String> {
+    let (vx, vy, vw, vh) = virtual_screen_bounds();
+    let img = capture_rect(vx, vy, vw, vh)?;
+    Ok((img, vx, vy))
+}
+
 pub fn capture_fullscreen() -> Result<RgbImage, String> {
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    capture_rect(0, 0, w, h)
+    let (vx, vy, vw, vh) = virtual_screen_bounds();
+    capture_rect(vx, vy, vw, vh)
 }
 
 /// Returns the current cursor position in physical screen pixels.

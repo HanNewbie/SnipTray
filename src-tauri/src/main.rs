@@ -3,40 +3,80 @@
 mod border;
 mod capture;
 mod clipboard;
+mod hotkeys;
+mod ocr;
 mod storage;
 
 use border::{close_panoramic_border, show_panoramic_border};
 use capture::{
-    capture_fullscreen, capture_rect, enable_dpi_awareness, get_cursor_pos, point_in_rect,
-    send_mouse_wheel, set_cursor_pos, FrameOutcome, PanoramicStitcher,
+    capture_fullscreen, capture_rect, capture_virtual_desktop, enable_dpi_awareness,
+    enumerate_monitors, enumerate_visible_windows, get_cursor_pos, point_in_rect, send_mouse_wheel,
+    set_cursor_pos, virtual_screen_bounds, FrameOutcome, MonitorRect, PanoramicStitcher,
+    WindowSnapRect,
 };
-use clipboard::copy_image_to_clipboard;
+use clipboard::{copy_image_to_clipboard, copy_text_to_clipboard};
+use hotkeys::{GlobalHotkeyManager, HotkeyAction, HotkeyConfig};
 use image::imageops::crop_imm;
 use image::{ImageFormat, RgbImage};
-use serde::Serialize;
+use ocr::{extract_ocr_layout_windows, extract_text_windows_ocr, OcrLayoutResult};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use storage::{
     clear_all_captures, decode_data_url_to_rgb, delete_if_inside_captures, encode_png_data_url,
-    encode_thumbnail_data_url, list_recent_captures, load_capture_data_url, save_capture_to_tray,
+    encode_png_fast_data_url, encode_thumbnail_data_url, list_recent_captures_with_limit,
+    load_capture_bytes, load_capture_data_url, prune_old_captures, save_capture_to_tray,
     CaptureItem,
 };
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SetWindowDisplayAffinity, SM_CXSCREEN, SM_CYSCREEN, WDA_EXCLUDEFROMCAPTURE,
 };
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AppSettings {
+    hotkeys: HotkeyConfig,
+    default_format: String,
+    max_recent: usize,
+    auto_copy: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            hotkeys: HotkeyConfig::default(),
+            default_format: "png".into(),
+            max_recent: 20,
+            auto_copy: true,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct OverlayMonitorSlice {
+    rect: MonitorRect,
+    image: Arc<RgbImage>,
+    windows: Vec<WindowSnapRect>,
+}
+
 struct AppState {
     captures_dir: PathBuf,
-    /// Shared so the (expensive) PNG encode can happen outside the mutex lock.
+    settings_path: PathBuf,
+    settings: Mutex<AppSettings>,
+    hotkey_manager: Mutex<Option<GlobalHotkeyManager>>,
+    /// Full virtual-desktop snapshot so cross-monitor snapped windows crop cleanly.
     overlay_screenshot: Mutex<Option<Arc<RgbImage>>>,
+    overlay_origin: Mutex<(i32, i32)>,
+    overlay_monitors: Mutex<Vec<OverlayMonitorSlice>>,
+    overlay_labels: Mutex<Vec<String>>,
     overlay_mode: Mutex<String>, // "region" or "scroll"
     preview_in_editor: AtomicBool,
     tray_positioned: AtomicBool,
@@ -161,7 +201,7 @@ fn capture_item_from_path(path: &Path) -> Result<CaptureItem, String> {
 }
 
 /// Bring back the window the user was using before a capture started.
-fn restore_after_capture(app: &AppHandle, state: &State<'_, AppState>) {
+fn restore_after_capture(app: &AppHandle, state: &AppState) {
     if state.preview_in_editor.load(Ordering::SeqCst) {
         show_main_editor(app);
     } else if let Some(tray_win) = app.get_webview_window("tray") {
@@ -205,12 +245,81 @@ fn show_main_editor(app: &AppHandle) {
     }
 }
 
+fn load_settings_from_disk(path: &Path) -> AppSettings {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
+        .map(normalize_settings)
+        .unwrap_or_default()
+}
+
+fn normalize_settings(mut s: AppSettings) -> AppSettings {
+    s.default_format = if s.default_format.eq_ignore_ascii_case("jpg")
+        || s.default_format.eq_ignore_ascii_case("jpeg")
+    {
+        "jpg".into()
+    } else {
+        "png".into()
+    };
+    s.max_recent = s.max_recent.clamp(5, 100);
+    s
+}
+
+fn save_settings_to_disk(path: &Path, settings: &AppSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("Failed serializing settings: {e}"))?;
+    std::fs::write(path, json).map_err(|e| format!("Failed writing settings: {e}"))
+}
+
+fn close_all_overlays(app: &AppHandle, state: &AppState) {
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.close();
+    }
+    let labels: Vec<String> = state.overlay_labels.lock().unwrap().drain(..).collect();
+    for label in labels {
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.close();
+        }
+    }
+    state.overlay_monitors.lock().unwrap().clear();
+}
+
+fn hide_all_overlays(app: &AppHandle, state: &AppState) {
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.hide();
+    }
+    let labels = state.overlay_labels.lock().unwrap().clone();
+    for label in labels {
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.hide();
+        }
+    }
+}
+
+fn any_overlay_open(app: &AppHandle, state: &AppState) -> bool {
+    if app.get_webview_window("overlay").is_some() {
+        return true;
+    }
+    state
+        .overlay_labels
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|label| app.get_webview_window(label).is_some())
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct OverlayPayload {
     mode: String,
+    monitor_x: i32,
+    monitor_y: i32,
     width: u32,
     height: u32,
     data_url: String,
+    windows: Vec<WindowSnapRect>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -233,10 +342,38 @@ struct PanoramicAutoState {
 
 #[tauri::command]
 async fn list_recent_cmd(state: State<'_, AppState>) -> Result<Vec<CaptureItem>, String> {
-    // Thumbnail decoding is real work (up to 20 PNG decodes). Keep it on the
-    // blocking pool so it cannot stall other IPC commands.
     let dir = state.captures_dir.clone();
-    run_blocking("Recent captures", move || Ok(list_recent_captures(&dir))).await
+    let limit = state.settings.lock().unwrap().max_recent;
+    run_blocking("Recent captures", move || {
+        Ok(list_recent_captures_with_limit(&dir, limit))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_app_settings_cmd(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    Ok(state.settings.lock().unwrap().clone())
+}
+
+#[tauri::command]
+async fn update_app_settings_cmd(
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let normalized = normalize_settings(settings);
+    if let Some(ref mgr) = *state.hotkey_manager.lock().unwrap() {
+        mgr.update(normalized.hotkeys.clone())?;
+    }
+    save_settings_to_disk(&state.settings_path, &normalized)?;
+    *state.settings.lock().unwrap() = normalized.clone();
+    let dir = state.captures_dir.clone();
+    let keep = normalized.max_recent;
+    let _ = run_blocking("Prune captures", move || {
+        prune_old_captures(&dir, keep);
+        Ok(())
+    })
+    .await;
+    Ok(normalized)
 }
 
 #[tauri::command]
@@ -259,6 +396,144 @@ fn remove_recent_cmd(state: State<'_, AppState>, filepath: String) {
 #[tauri::command]
 fn clear_recent_cmd(state: State<'_, AppState>) {
     clear_all_captures(&state.captures_dir);
+}
+
+#[tauri::command]
+async fn load_capture_bytes_cmd(
+    state: State<'_, AppState>,
+    filepath: String,
+) -> Result<Response, String> {
+    let dir = state.captures_dir.clone();
+    let bytes = run_blocking("Load capture", move || load_capture_bytes(&dir, &filepath)).await?;
+    Ok(Response::new(bytes))
+}
+
+fn parse_rgba_request(req: &Request<'_>) -> Result<(u32, u32, Vec<u8>), String> {
+    let headers = req.headers();
+    let width = headers
+        .get("x-width")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u32>().ok())
+        .ok_or("Missing x-width header")?;
+    let height = headers
+        .get("x-height")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u32>().ok())
+        .ok_or("Missing x-height header")?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or("Image dimensions overflow")?;
+    let raw = match req.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        _ => return Err("Expected binary RGBA payload".into()),
+    };
+    if raw.len() != expected {
+        return Err(format!(
+            "RGBA payload size mismatch: got {}, expected {}",
+            raw.len(),
+            expected
+        ));
+    }
+    Ok((width, height, raw))
+}
+
+fn rgba_to_rgb(width: u32, height: u32, rgba: Vec<u8>) -> Result<RgbImage, String> {
+    let mut rgb = vec![0u8; (width as usize) * (height as usize) * 3];
+    for (i, px) in rgba.chunks_exact(4).enumerate() {
+        rgb[i * 3] = px[0];
+        rgb[i * 3 + 1] = px[1];
+        rgb[i * 3 + 2] = px[2];
+    }
+    RgbImage::from_raw(width, height, rgb).ok_or_else(|| "Failed building RGB image".into())
+}
+
+#[tauri::command]
+async fn copy_image_rgba_cmd(req: Request<'_>) -> Result<(), String> {
+    let (width, height, rgba) = parse_rgba_request(&req)?;
+    run_blocking("Copy image", move || {
+        let img = rgba_to_rgb(width, height, rgba)?;
+        copy_image_to_clipboard(&img)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_image_rgba_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: Request<'_>,
+) -> Result<Option<String>, String> {
+    let _dialog = SingleFlight::acquire(&state.dialog_busy)
+        .ok_or("A file dialog is already open — finish or cancel it first")?;
+
+    let default_name = req
+        .headers()
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("sniptray.png")
+        .to_string();
+    let (width, height, rgba) = parse_rgba_request(&req)?;
+    let img = run_blocking("Prepare image", move || rgba_to_rgb(width, height, rgba)).await?;
+
+    let parent = app.get_webview_window("main");
+    let chosen = run_blocking("Save dialog", move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Save SnipTray Capture")
+            .set_file_name(&default_name)
+            .add_filter("PNG Image", &["png"])
+            .add_filter("JPEG Image", &["jpg", "jpeg"]);
+        if let Some(ref win) = parent {
+            dialog = dialog.set_parent(win);
+        }
+        Ok(dialog.save_file())
+    })
+    .await?;
+
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    run_blocking("Write image", move || {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_else(|| "png".into());
+        let fmt = if ext == "jpg" || ext == "jpeg" {
+            ImageFormat::Jpeg
+        } else {
+            ImageFormat::Png
+        };
+        img.save_with_format(&path, fmt)
+            .map_err(|e| format!("Failed saving file: {e}"))?;
+        Ok(path.to_string_lossy().to_string())
+    })
+    .await
+    .map(Some)
+}
+
+#[tauri::command]
+async fn ocr_image_rgba_cmd(req: Request<'_>) -> Result<String, String> {
+    let (width, height, rgba) = parse_rgba_request(&req)?;
+    run_blocking("Windows OCR", move || {
+        let img = rgba_to_rgb(width, height, rgba)?;
+        extract_text_windows_ocr(&img)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn ocr_layout_rgba_cmd(req: Request<'_>) -> Result<OcrLayoutResult, String> {
+    let (width, height, rgba) = parse_rgba_request(&req)?;
+    run_blocking("Windows OCR layout", move || {
+        let img = rgba_to_rgb(width, height, rgba)?;
+        extract_ocr_layout_windows(&img)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn copy_text_cmd(text: String) -> Result<(), String> {
+    run_blocking("Copy text", move || copy_text_to_clipboard(&text)).await
 }
 
 #[tauri::command]
@@ -362,12 +637,14 @@ async fn capture_fullscreen_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     auto_copy: bool,
+    delay_secs: Option<u32>,
 ) -> Result<CaptureItem, String> {
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.hide();
     }
-    let capture_result = run_blocking("Fullscreen capture", || {
-        std::thread::sleep(Duration::from_millis(220));
+    let wait_ms = 220 + (delay_secs.unwrap_or(0).min(15) as u64) * 1000;
+    let capture_result = run_blocking("Fullscreen capture", move || {
+        std::thread::sleep(Duration::from_millis(wait_ms));
         capture_fullscreen()
     })
     .await;
@@ -377,11 +654,14 @@ async fn capture_fullscreen_cmd(
     }
     let img = capture_result?;
     let dir = state.captures_dir.clone();
+    let keep = state.settings.lock().unwrap().max_recent;
     run_blocking("Save capture", move || {
         if auto_copy {
             let _ = copy_image_to_clipboard(&img);
         }
-        save_capture_to_tray(&dir, &img)
+        let item = save_capture_to_tray(&dir, &img)?;
+        prune_old_captures(&dir, keep);
+        Ok(item)
     })
     .await
 }
@@ -406,18 +686,21 @@ async fn quit_app_cmd(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
     state.panoramic_auto_scroll.store(false, Ordering::SeqCst);
     state.panoramic_generation.fetch_add(1, Ordering::SeqCst);
     close_panoramic_border(&state.panoramic_border_hwnd);
+    if let Some(ref mgr) = *state.hotkey_manager.lock().unwrap() {
+        mgr.stop();
+    }
     app.exit(0);
     Ok(())
 }
 
-#[tauri::command]
-async fn quick_capture_cmd(
+async fn run_capture_flow(
     app: AppHandle,
-    state: State<'_, AppState>,
     mode: String,
     auto_copy: bool,
     preview_in_editor: bool,
+    delay_secs: u32,
 ) -> Result<(), String> {
+    let state = app.state::<AppState>();
     state
         .preview_in_editor
         .store(preview_in_editor, Ordering::SeqCst);
@@ -427,9 +710,10 @@ async fn quick_capture_cmd(
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.hide();
     }
+    let wait_ms = 220 + (delay_secs.min(15) as u64) * 1000;
     if mode == "fullscreen" {
-        let capture_result = run_blocking("Fullscreen capture", || {
-            std::thread::sleep(Duration::from_millis(220));
+        let capture_result = run_blocking("Fullscreen capture", move || {
+            std::thread::sleep(Duration::from_millis(wait_ms));
             capture_fullscreen()
         })
         .await;
@@ -441,28 +725,48 @@ async fn quick_capture_cmd(
             }
         };
         let dir = state.captures_dir.clone();
+        let keep = state.settings.lock().unwrap().max_recent;
         let saved = run_blocking("Save capture", move || {
             if auto_copy {
                 let _ = copy_image_to_clipboard(&img);
             }
-            save_capture_to_tray(&dir, &img)
+            let item = save_capture_to_tray(&dir, &img)?;
+            prune_old_captures(&dir, keep);
+            Ok(item)
         })
         .await;
         restore_after_capture(&app, &state);
         let _ = app.emit("capture-ready", saved?);
         return Ok(());
     }
-    launch_overlay(&app, &state, mode).await
+    launch_overlay(&app, &state, mode, delay_secs).await
+}
+
+#[tauri::command]
+async fn quick_capture_cmd(
+    app: AppHandle,
+    mode: String,
+    auto_copy: bool,
+    preview_in_editor: bool,
+    delay_secs: Option<u32>,
+) -> Result<(), String> {
+    run_capture_flow(
+        app,
+        mode,
+        auto_copy,
+        preview_in_editor,
+        delay_secs.unwrap_or(0),
+    )
+    .await
 }
 
 async fn launch_overlay(
     app: &AppHandle,
-    state: &State<'_, AppState>,
+    state: &AppState,
     mode: String,
+    delay_secs: u32,
 ) -> Result<(), String> {
-    if let Some(existing) = app.get_webview_window("overlay") {
-        let _ = existing.close();
-    }
+    close_all_overlays(app, state);
     if let Some(tray_win) = app.get_webview_window("tray") {
         let _ = tray_win.hide();
     }
@@ -470,42 +774,99 @@ async fn launch_overlay(
         let _ = main_win.hide();
     }
     state.overlay_ready.store(false, Ordering::SeqCst);
-    let capture_result = run_blocking("Overlay capture", || {
-        std::thread::sleep(Duration::from_millis(220));
-        capture_fullscreen()
+    let wait_ms = 220 + (delay_secs.min(15) as u64) * 1000;
+    let capture_result = run_blocking("Overlay capture", move || {
+        std::thread::sleep(Duration::from_millis(wait_ms));
+        let windows = enumerate_visible_windows();
+        let monitors = enumerate_monitors();
+        let (full_img, vx, vy) = capture_virtual_desktop()?;
+        Ok((full_img, vx, vy, monitors, windows))
     })
     .await;
-    let img = match capture_result {
-        Ok(img) => img,
+    let (full_img, vx, vy, monitors, windows) = match capture_result {
+        Ok(res) => res,
         Err(err) => {
             restore_after_capture(app, state);
             return Err(err);
         }
     };
-    let (w, h) = img.dimensions();
-    *state.overlay_screenshot.lock().unwrap() = Some(Arc::new(img));
+
+    let full_arc = Arc::new(full_img);
+    let mut slices = Vec::with_capacity(monitors.len());
+    for m in &monitors {
+        let ox = (m.x - vx).max(0) as u32;
+        let oy = (m.y - vy).max(0) as u32;
+        let mw = (m.width as u32).min(full_arc.width().saturating_sub(ox)).max(1);
+        let mh = (m.height as u32).min(full_arc.height().saturating_sub(oy)).max(1);
+        let mon_img = if ox == 0 && oy == 0 && mw == full_arc.width() && mh == full_arc.height() {
+            full_arc.clone()
+        } else {
+            Arc::new(crop_imm(full_arc.as_ref(), ox, oy, mw, mh).to_image())
+        };
+        let mon_windows: Vec<WindowSnapRect> = windows
+            .iter()
+            .filter(|w| {
+                w.x < m.x + m.width
+                    && w.x + w.width > m.x
+                    && w.y < m.y + m.height
+                    && w.y + w.height > m.y
+            })
+            .map(|w| WindowSnapRect {
+                x: w.x - m.x,
+                y: w.y - m.y,
+                width: w.width,
+                height: w.height,
+                title: w.title.clone(),
+            })
+            .collect();
+        slices.push(OverlayMonitorSlice {
+            rect: *m,
+            image: mon_img,
+            windows: mon_windows,
+        });
+    }
+
+    *state.overlay_screenshot.lock().unwrap() = Some(full_arc);
+    *state.overlay_origin.lock().unwrap() = (vx, vy);
+    *state.overlay_monitors.lock().unwrap() = slices;
     *state.overlay_mode.lock().unwrap() = mode;
 
-    // Create frameless fullscreen overlay window covering primary monitor
-    let win = match WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
-        .title("SnipTray Overlay")
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .position(0.0, 0.0)
-        .inner_size(w as f64, h as f64)
-        .fullscreen(true)
-        .build()
-    {
-        Ok(win) => win,
-        Err(err) => {
-            *state.overlay_screenshot.lock().unwrap() = None;
-            restore_after_capture(app, state);
-            return Err(format!("Failed creating overlay window: {err}"));
+    // Create one frameless native-DPI overlay window per display monitor
+    let mut created_labels = Vec::with_capacity(monitors.len());
+    let mut first_win = None;
+    for (idx, m) in monitors.iter().enumerate() {
+        let label = format!("overlay_{idx}");
+        match WebviewWindowBuilder::new(app, &label, WebviewUrl::App("overlay.html".into()))
+            .title("SnipTray Overlay")
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .position(m.x as f64, m.y as f64)
+            .inner_size(m.width as f64, m.height as f64)
+            .build()
+        {
+            Ok(win) => {
+                let _ = win.set_position(PhysicalPosition::new(m.x, m.y));
+                let _ = win.set_size(PhysicalSize::new(m.width as u32, m.height as u32));
+                if first_win.is_none() {
+                    first_win = Some(win);
+                }
+                created_labels.push(label);
+            }
+            Err(err) => {
+                *state.overlay_labels.lock().unwrap() = created_labels;
+                close_all_overlays(app, state);
+                *state.overlay_screenshot.lock().unwrap() = None;
+                restore_after_capture(app, state);
+                return Err(format!("Failed creating overlay window: {err}"));
+            }
         }
-    };
-    let _ = win.set_focus();
+    }
+    *state.overlay_labels.lock().unwrap() = created_labels;
+    if let Some(win) = first_win {
+        let _ = win.set_focus();
+    }
     spawn_overlay_watchdog(app.clone(), state.overlay_ready.clone());
     Ok(())
 }
@@ -515,22 +876,20 @@ async fn launch_overlay(
 /// with an apparently dead application. Give it a few seconds, then restore.
 fn spawn_overlay_watchdog(app: AppHandle, ready: Arc<AtomicBool>) {
     std::thread::spawn(move || {
+        let state = app.state::<AppState>();
         for _ in 0..80 {
             std::thread::sleep(Duration::from_millis(100));
             if ready.load(Ordering::SeqCst) {
                 return;
             }
-            if app.get_webview_window("overlay").is_none() {
+            if !any_overlay_open(&app, &state) {
                 return;
             }
         }
         if ready.load(Ordering::SeqCst) {
             return;
         }
-        if let Some(ov) = app.get_webview_window("overlay") {
-            let _ = ov.close();
-        }
-        let state = app.state::<AppState>();
+        close_all_overlays(&app, &state);
         *state.overlay_screenshot.lock().unwrap() = None;
         restore_after_capture(&app, &state);
         let _ = app.emit("capture-cancelled", ());
@@ -542,31 +901,40 @@ async fn start_overlay_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     mode: String,
+    delay_secs: Option<u32>,
 ) -> Result<(), String> {
     state.preview_in_editor.store(true, Ordering::SeqCst);
-    launch_overlay(&app, &state, mode).await
+    launch_overlay(&app, &state, mode, delay_secs.unwrap_or(0)).await
 }
 
 #[tauri::command]
-async fn get_overlay_data_cmd(state: State<'_, AppState>) -> Result<OverlayPayload, String> {
-    // Clone the Arc, then encode without holding the lock. Encoding a full-screen
-    // PNG while holding it made "cancel" and the watchdog wait on the mutex.
-    let (mode, img) = {
-        let guard = state.overlay_screenshot.lock().unwrap();
-        let img = guard
-            .as_ref()
+async fn get_overlay_data_cmd(
+    state: State<'_, AppState>,
+    monitor_index: Option<usize>,
+) -> Result<OverlayPayload, String> {
+    let idx = monitor_index.unwrap_or(0);
+    let (mode, slice) = {
+        let guard = state.overlay_monitors.lock().unwrap();
+        let slice = guard
+            .get(idx)
+            .or_else(|| guard.first())
             .cloned()
             .ok_or("No overlay screenshot available")?;
         let mode = state.overlay_mode.lock().unwrap().clone();
-        (mode, img)
+        (mode, slice)
     };
-    let (width, height) = img.dimensions();
-    let data_url = run_blocking("Encode overlay", move || encode_png_data_url(&img)).await?;
+    let (width, height) = slice.image.dimensions();
+    let img = slice.image;
+    let data_url =
+        run_blocking("Encode overlay", move || encode_png_fast_data_url(&img)).await?;
     Ok(OverlayPayload {
         mode,
+        monitor_x: slice.rect.x,
+        monitor_y: slice.rect.y,
         width,
         height,
         data_url,
+        windows: slice.windows,
     })
 }
 
@@ -579,9 +947,7 @@ async fn overlay_ready_cmd(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 async fn cancel_overlay_cmd(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     *state.overlay_screenshot.lock().unwrap() = None;
-    if let Some(ov) = app.get_webview_window("overlay") {
-        let _ = ov.close();
-    }
+    close_all_overlays(&app, &state);
     restore_after_capture(&app, &state);
     let _ = app.emit("capture-cancelled", ());
     Ok(())
@@ -598,27 +964,22 @@ async fn finish_overlay_selection_cmd(
     auto_copy: bool,
 ) -> Result<(), String> {
     let mode = state.overlay_mode.lock().unwrap().clone();
+    let (vx, vy) = *state.overlay_origin.lock().unwrap();
     let screenshot = state.overlay_screenshot.lock().unwrap().take();
 
-    if let Some(ov) = app.get_webview_window("overlay") {
-        let _ = ov.hide();
-    }
+    hide_all_overlays(&app, &state);
 
     if width < 6 || height < 6 {
-        if let Some(ov) = app.get_webview_window("overlay") {
-            let _ = ov.close();
-        }
+        close_all_overlays(&app, &state);
         restore_after_capture(&app, &state);
         let _ = app.emit("capture-cancelled", ());
         return Ok(());
     }
 
     if mode == "scroll" {
-        // Launch Snagit-style Manual Panoramic Capture HUD + click-through outline outside the selected box
+        // `x` and `y` from overlay are already global physical screen coordinates
         let res = start_panoramic_session(app.clone(), &state, x, y, width, height).await;
-        if let Some(ov) = app.get_webview_window("overlay") {
-            let _ = ov.close();
-        }
+        close_all_overlays(&app, &state);
         if let Err(err) = res {
             restore_after_capture(&app, &state);
             let _ = app.emit("capture-cancelled", ());
@@ -627,27 +988,34 @@ async fn finish_overlay_selection_cmd(
         return Ok(());
     }
 
-    if let Some(ov) = app.get_webview_window("overlay") {
-        let _ = ov.close();
-    }
+    close_all_overlays(&app, &state);
 
-    // Standard Region Capture
+    // Standard Region / 1-Click Window Snap Capture (cropped from full virtual desktop)
     let Some(full) = screenshot else {
         restore_after_capture(&app, &state);
         let _ = app.emit("capture-cancelled", ());
         return Err("Missing overlay screenshot".into());
     };
-    let cx = (x.max(0) as u32).min(full.width().saturating_sub(1));
-    let cy = (y.max(0) as u32).min(full.height().saturating_sub(1));
-    let cw = (width as u32).min(full.width().saturating_sub(cx));
-    let ch = (height as u32).min(full.height().saturating_sub(cy));
+    let rel_x = x - vx;
+    let rel_y = y - vy;
+    let cl_x = rel_x.max(0);
+    let cl_y = rel_y.max(0);
+    let adj_w = (width - (cl_x - rel_x)).max(1);
+    let adj_h = (height - (cl_y - rel_y)).max(1);
+    let cx = (cl_x as u32).min(full.width().saturating_sub(1));
+    let cy = (cl_y as u32).min(full.height().saturating_sub(1));
+    let cw = (adj_w as u32).min(full.width().saturating_sub(cx));
+    let ch = (adj_h as u32).min(full.height().saturating_sub(cy));
     let dir = state.captures_dir.clone();
+    let keep = state.settings.lock().unwrap().max_recent;
     let saved = run_blocking("Region capture", move || {
         let cropped = crop_imm(full.as_ref(), cx, cy, cw, ch).to_image();
         if auto_copy {
             let _ = copy_image_to_clipboard(&cropped);
         }
-        save_capture_to_tray(&dir, &cropped)
+        let item = save_capture_to_tray(&dir, &cropped)?;
+        prune_old_captures(&dir, keep);
+        Ok(item)
     })
     .await;
     restore_after_capture(&app, &state);
@@ -711,8 +1079,10 @@ async fn start_panoramic_session(
     show_panoramic_border(x, y, width, height, state.panoramic_border_hwnd.clone());
 
     // Position the pre-created floating Panoramic HUD cleanly below or above the capture box
-    // using physical screen pixels so it stays on-screen at any DPI scaling.
-    let (screen_w, screen_h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    // using physical screen pixels so it stays on-screen at any DPI scaling & multi-monitor setup.
+    let (vx, vy, vw, vh) = virtual_screen_bounds();
+    let v_right = vx + vw;
+    let v_bottom = vy + vh;
     let hud = match app.get_webview_window("panoramic") {
         Some(hud) => hud,
         None => {
@@ -734,23 +1104,27 @@ async fn start_panoramic_session(
             let _ = SetWindowDisplayAffinity(hwnd.0 as _, WDA_EXCLUDEFROMCAPTURE);
         }
     }
-    let (hx, hy) = if y + height + 14 + hud_h <= screen_h - 10 {
+    let min_x = vx + 10;
+    let max_x = (v_right - hud_w - 10).max(min_x);
+    let min_y = vy + 10;
+    let max_y = (v_bottom - hud_h - 10).max(min_y);
+    let (hx, hy) = if y + height + 14 + hud_h <= v_bottom - 10 {
         // Below capture box
-        (x.clamp(10, (screen_w - hud_w - 10).max(10)), y + height + 14)
-    } else if y - hud_h - 14 >= 10 {
+        (x.clamp(min_x, max_x), y + height + 14)
+    } else if y - hud_h - 14 >= min_y {
         // Above capture box
-        (x.clamp(10, (screen_w - hud_w - 10).max(10)), y - hud_h - 14)
-    } else if x + width + 14 + hud_w <= screen_w - 10 {
+        (x.clamp(min_x, max_x), y - hud_h - 14)
+    } else if x + width + 14 + hud_w <= v_right - 10 {
         // Right of tall capture box
-        (x + width + 14, y.clamp(10, (screen_h - hud_h - 10).max(10)))
-    } else if x - hud_w - 14 >= 10 {
+        (x + width + 14, y.clamp(min_y, max_y))
+    } else if x - hud_w - 14 >= min_x {
         // Left of tall capture box
-        (x - hud_w - 14, y.clamp(10, (screen_h - hud_h - 10).max(10)))
+        (x - hud_w - 14, y.clamp(min_y, max_y))
     } else {
-        // Fallback: bottom-center of screen (still invisible to capture via WDA_EXCLUDEFROMCAPTURE)
+        // Fallback: bottom-center of virtual desktop (still invisible to capture via WDA_EXCLUDEFROMCAPTURE)
         (
-            ((screen_w - hud_w) / 2).max(10),
-            (screen_h - hud_h - 14).max(10),
+            (vx + (vw - hud_w) / 2).max(min_x),
+            (v_bottom - hud_h - 14).max(min_y),
         )
     };
     let _ = hud.set_position(PhysicalPosition::new(hx, hy));
@@ -1114,12 +1488,15 @@ async fn stop_panoramic_cmd(
     };
 
     let dir = state.captures_dir.clone();
+    let keep = state.settings.lock().unwrap().max_recent;
     let item = run_blocking("Panoramic export", move || {
         let img = stitcher.build_image();
         if auto_copy {
             let _ = copy_image_to_clipboard(&img);
         }
-        save_capture_to_tray(&dir, &img)
+        let saved = save_capture_to_tray(&dir, &img)?;
+        prune_old_captures(&dir, keep);
+        Ok(saved)
     })
     .await;
 
@@ -1158,9 +1535,50 @@ fn main() {
 
     tauri::Builder::default()
         .setup(|app| {
+            let captures_dir = resolve_captures_dir(app.handle());
+            let settings_path = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join("settings.json");
+            let initial_settings = load_settings_from_disk(&settings_path);
+
+            let app_for_hk = app.handle().clone();
+            let hk_manager = GlobalHotkeyManager::start(
+                initial_settings.hotkeys.clone(),
+                move |action| {
+                    let app_h = app_for_hk.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let (busy, auto_copy) = {
+                            let st = app_h.state::<AppState>();
+                            let busy = st.panoramic_running.load(Ordering::SeqCst)
+                                || any_overlay_open(&app_h, &st)
+                                || st.dialog_busy.load(Ordering::SeqCst);
+                            let auto_copy = st.settings.lock().unwrap().auto_copy;
+                            (busy, auto_copy)
+                        };
+                        if busy {
+                            return;
+                        }
+                        let mode = match action {
+                            HotkeyAction::Region => "region",
+                            HotkeyAction::Scroll => "scroll",
+                            HotkeyAction::Fullscreen => "fullscreen",
+                        };
+                        let _ = run_capture_flow(app_h, mode.into(), auto_copy, true, 0).await;
+                    });
+                },
+            );
+
             app.manage(AppState {
-                captures_dir: resolve_captures_dir(app.handle()),
+                captures_dir,
+                settings_path,
+                settings: Mutex::new(initial_settings),
+                hotkey_manager: Mutex::new(Some(hk_manager)),
                 overlay_screenshot: Mutex::new(None),
+                overlay_origin: Mutex::new((0, 0)),
+                overlay_monitors: Mutex::new(Vec::new()),
+                overlay_labels: Mutex::new(Vec::new()),
                 overlay_mode: Mutex::new("region".into()),
                 preview_in_editor: AtomicBool::new(true),
                 tray_positioned: AtomicBool::new(false),
@@ -1205,6 +1623,9 @@ fn main() {
                         state.panoramic_auto_scroll.store(false, Ordering::SeqCst);
                         state.panoramic_generation.fetch_add(1, Ordering::SeqCst);
                         close_panoramic_border(&state.panoramic_border_hwnd);
+                        if let Some(ref mgr) = *state.hotkey_manager.lock().unwrap() {
+                            mgr.stop();
+                        }
                         app.exit(0);
                     }
                     _ => {}
@@ -1258,6 +1679,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             list_recent_cmd,
+            get_app_settings_cmd,
+            update_app_settings_cmd,
             remove_recent_cmd,
             clear_recent_cmd,
             copy_image_cmd,
@@ -1265,6 +1688,12 @@ fn main() {
             open_image_cmd,
             open_image_path_cmd,
             load_capture_cmd,
+            load_capture_bytes_cmd,
+            copy_image_rgba_cmd,
+            save_image_rgba_cmd,
+            ocr_image_rgba_cmd,
+            ocr_layout_rgba_cmd,
+            copy_text_cmd,
             capture_fullscreen_cmd,
             hide_tray_widget_cmd,
             open_editor_cmd,

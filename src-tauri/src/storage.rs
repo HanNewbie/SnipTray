@@ -1,7 +1,8 @@
 use base64::Engine;
 use chrono::Local;
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::FilterType;
-use image::{ImageFormat, RgbImage};
+use image::{ColorType, ImageEncoder, ImageFormat, RgbImage};
 use serde::Serialize;
 use std::fs;
 use std::io::Cursor;
@@ -38,6 +39,21 @@ pub fn png_bytes_to_data_url(bytes: &[u8]) -> String {
 
 pub fn encode_png_data_url(img: &RgbImage) -> Result<String, String> {
     Ok(png_bytes_to_data_url(&encode_png_bytes(img)?))
+}
+
+/// Fast-compression PNG data URL for transient previews (like the capture overlay),
+/// avoiding multi-hundred-millisecond default zlib compression on 4K/multi-monitor desktops.
+pub fn encode_png_fast_data_url(img: &RgbImage) -> Result<String, String> {
+    let mut buf = Cursor::new(Vec::new());
+    let encoder = PngEncoder::new_with_quality(
+        &mut buf,
+        CompressionType::Fast,
+        PngFilterType::NoFilter,
+    );
+    encoder
+        .write_image(img.as_raw(), img.width(), img.height(), ColorType::Rgb8.into())
+        .map_err(|e| format!("Fast PNG encode failed: {e}"))?;
+    Ok(png_bytes_to_data_url(&buf.into_inner()))
 }
 
 /// Encode a bounded-size preview. Large screenshots can be tens of megabytes of
@@ -99,10 +115,11 @@ pub fn save_capture_to_tray(captures_dir: &Path, img: &RgbImage) -> Result<Captu
     })
 }
 
-pub fn list_recent_captures(captures_dir: &Path) -> Vec<CaptureItem> {
+pub fn list_recent_captures_with_limit(captures_dir: &Path, limit: usize) -> Vec<CaptureItem> {
     if !captures_dir.exists() {
         return Vec::new();
     }
+    let cap = limit.clamp(1, 100);
     let mut entries: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(captures_dir)
         .ok()
         .into_iter()
@@ -124,7 +141,7 @@ pub fn list_recent_captures(captures_dir: &Path) -> Vec<CaptureItem> {
 
     entries
         .into_iter()
-        .take(20)
+        .take(cap)
         .filter_map(|(_, p)| {
             let img = image::open(&p).ok()?.to_rgb8();
             let thumbnail_data_url = encode_thumbnail_data_url(&img).ok()?;
@@ -142,6 +159,38 @@ pub fn list_recent_captures(captures_dir: &Path) -> Vec<CaptureItem> {
         .collect()
 }
 
+/// Remove oldest capture files when the library exceeds `keep` items.
+pub fn prune_old_captures(captures_dir: &Path, keep: usize) {
+    if !captures_dir.exists() {
+        return;
+    }
+    let cap = keep.clamp(1, 100);
+    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(captures_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let p = e.path();
+            let ext = p.extension()?.to_string_lossy().to_lowercase();
+            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+                let mtime = e.metadata().ok()?.modified().ok()?;
+                Some((mtime, p))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if entries.len() <= cap {
+        return;
+    }
+    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, stale) in entries.into_iter().skip(cap) {
+        let _ = fs::remove_file(stale);
+    }
+}
+
 fn display_title(name: &str) -> String {
     let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name);
     if let Some(rest) = stem.strip_prefix("capture_") {
@@ -154,10 +203,7 @@ fn display_title(name: &str) -> String {
     name.to_string()
 }
 
-/// Load a full-resolution recent capture, but only if it lives inside the
-/// application's capture library. This keeps the webview from reading arbitrary
-/// files through the IPC bridge.
-pub fn load_capture_data_url(captures_dir: &Path, filepath: &str) -> Result<String, String> {
+fn validate_capture_path(captures_dir: &Path, filepath: &str) -> Result<PathBuf, String> {
     let target = PathBuf::from(filepath);
     let canon_dir = fs::canonicalize(captures_dir)
         .map_err(|e| format!("Capture library is unavailable: {e}"))?;
@@ -166,6 +212,20 @@ pub fn load_capture_data_url(captures_dir: &Path, filepath: &str) -> Result<Stri
     if !canon_file.starts_with(&canon_dir) || !canon_file.is_file() {
         return Err("Refusing to load a file outside the capture library".into());
     }
+    Ok(canon_file)
+}
+
+/// Read raw image bytes for a recent capture inside the capture library (zero Base64 overhead).
+pub fn load_capture_bytes(captures_dir: &Path, filepath: &str) -> Result<Vec<u8>, String> {
+    let canon_file = validate_capture_path(captures_dir, filepath)?;
+    fs::read(&canon_file).map_err(|e| format!("Could not read capture: {e}"))
+}
+
+/// Load a full-resolution recent capture, but only if it lives inside the
+/// application's capture library. This keeps the webview from reading arbitrary
+/// files through the IPC bridge.
+pub fn load_capture_data_url(captures_dir: &Path, filepath: &str) -> Result<String, String> {
+    let canon_file = validate_capture_path(captures_dir, filepath)?;
     let img = image::open(&canon_file)
         .map_err(|e| format!("Could not decode capture: {e}"))?
         .to_rgb8();

@@ -8,19 +8,21 @@
     html, body {
       width: 100%;
       height: 100%;
-      background: #16181d;
-      color: #f1f5f9;
-      font-family: "Segoe UI", system-ui, sans-serif;
+      background: #111215;
+      color: #f4f4f6;
+      font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
       overflow: hidden;
     }
     .shell {
       width: 100%;
       height: 100%;
-      border: 1px solid #2e3440;
+      border: 1px solid rgba(255, 255, 255, 0.12);
       border-radius: 9px;
       display: flex;
       flex-direction: column;
-      background: #16181d;
+      background: #111215;
     }
     /* Title bar (draggable) */
     .titlebar {
@@ -29,7 +31,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      border-bottom: 1px solid #232833;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
       cursor: grab;
     }
     .titlebar:active { cursor: grabbing; }
@@ -39,20 +41,18 @@
       gap: 7px;
       font-size: 11.5px;
       font-weight: 600;
-      color: #e2e8f0;
+      letter-spacing: -0.01em;
+      color: #e4e4e7;
     }
     .brand-icon {
-      width: 20px;
+      width: 18px;
       height: 18px;
       border-radius: 4px;
-      background: linear-gradient(145deg, #222834, #0d1017);
-      border: 1px solid #475569;
+      background: #1e2026;
+      border: 1px solid rgba(255, 255, 255, 0.14);
       display: grid;
       place-items: center;
-      font-size: 9.5px;
-      font-weight: 800;
-      letter-spacing: -0.03em;
-      color: #f1f5f9;
+      color: #f4f4f6;
     }
     .win-btns {
       display: flex;
@@ -64,14 +64,14 @@
       border: none;
       border-radius: 4px;
       background: transparent;
-      color: #94a3b8;
-      font-size: 11.5px;
+      color: #8e9299;
       cursor: pointer;
       display: grid;
       place-items: center;
+      transition: background 0.12s, color 0.12s;
     }
-    .win-btn:hover { background: #262c38; color: #f8fafc; }
-    .win-btn.close:hover { background: #e11d48; color: #fff; }
+    .win-btn:hover { background: #23262e; color: #f4f4f6; }
+    .win-btn.close:hover { background: #e5484d; color: #fff; }
 
     /* Main content */
     .body {
@@ -90,42 +90,44 @@
       justify-content: center;
     }
     .mode-btn {
-      border: none;
+      border: 1px solid transparent;
       background: transparent;
-      color: #cbd5e1;
-      border-radius: 7px;
+      color: #9ca3af;
+      border-radius: 6px;
       padding: 3px 2px;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 2px;
       cursor: pointer;
+      font-family: inherit;
       font-size: 10px;
       font-weight: 500;
-      transition: background 0.12s;
+      transition: background 0.12s, color 0.12s, border-color 0.12s;
     }
-    .mode-btn:hover { background: #232833; }
+    .mode-btn:hover { background: #1c1e24; color: #f4f4f6; }
     .mode-icon {
       width: 22px;
       height: 22px;
-      border-radius: 6px;
+      border-radius: 5px;
       display: grid;
       place-items: center;
-      font-size: 12.5px;
       background: transparent;
     }
-    .mode-btn.active { color: #ffffff; font-weight: 600; }
-    .mode-btn.active .mode-icon {
-      background: #0ea5e9;
+    .mode-btn.active {
       color: #ffffff;
-      box-shadow: 0 2px 8px rgba(14, 165, 233, 0.4);
+      font-weight: 600;
+    }
+    .mode-btn.active .mode-icon {
+      background: #3b82f6;
+      color: #ffffff;
     }
 
     /* Center + Right panel */
     .panel {
       flex: 1;
-      background: #22262e;
-      border: 1px solid #2e3440;
+      background: #17191e;
+      border: 1px solid rgba(255, 255, 255, 0.08);
       border-radius: 8px;
       padding: 10px 12px;
       display: flex;
@@ -137,7 +139,31 @@
       flex: 1;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 8px;
+    }
+    .delay-pills {
+      display: inline-flex;
+      background: #111215;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 5px;
+      padding: 1px;
+      gap: 2px;
+    }
+    .delay-pill {
+      border: none;
+      background: transparent;
+      color: #8e9299;
+      font-family: "Cascadia Mono", "Consolas", monospace;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .delay-pill:hover { color: #f4f4f6; }
+    .delay-pill.active {
+      background: #272a32;
+      color: #ffffff;
     }
     .toggle-row {
       display: flex;
@@ -145,7 +171,7 @@
       justify-content: space-between;
       gap: 8px;
       font-size: 11.5px;
-      color: #e2e8f0;
+      color: #d4d7de;
       cursor: pointer;
     }
     /* Toggle switch */
@@ -163,9 +189,9 @@
     .slider {
       position: absolute;
       inset: 0;
-      background: #64748b;
+      background: #3e434f;
       border-radius: 999px;
-      transition: 0.16s;
+      transition: 0.15s;
       cursor: pointer;
     }
     .slider::before {
@@ -177,16 +203,16 @@
       top: 3px;
       background: #ffffff;
       border-radius: 50%;
-      transition: 0.16s;
+      transition: 0.15s;
     }
     .switch input:checked + .slider {
-      background: #0ea5e9;
+      background: #3b82f6;
     }
     .switch input:checked + .slider::before {
       transform: translateX(14px);
     }
 
-    /* Big Capture button */
+    /* Tactile Shutter Capture button */
     .capture-col {
       display: flex;
       flex-direction: column;
@@ -194,26 +220,30 @@
       gap: 5px;
     }
     .btn-capture {
-      width: 66px;
-      height: 66px;
+      width: 64px;
+      height: 64px;
       border-radius: 50%;
-      border: 2.5px solid #991b1b;
-      background: radial-gradient(circle at 35% 30%, #ef4444, #dc2626 68%, #b91c1c);
+      border: 3px solid #272a32;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
+      background: #e5484d;
       color: #ffffff;
-      font: 700 12.5px "Segoe UI", sans-serif;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
       cursor: pointer;
-      box-shadow: 0 4px 14px rgba(220, 38, 38, 0.45);
-      transition: transform 0.1s, filter 0.15s;
+      transition: transform 0.1s, background 0.12s;
     }
-    .btn-capture:hover { filter: brightness(1.08); }
+    .btn-capture:hover { background: #d1343a; }
     .btn-capture:active { transform: scale(0.95); }
     .btn-capture:disabled {
-      opacity: 0.85;
+      opacity: 0.75;
       cursor: wait;
     }
     .capture-sub {
       font-size: 10px;
-      color: #94a3b8;
+      font-weight: 500;
+      color: #8e9299;
     }
 
     /* Footer */
@@ -223,50 +253,87 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      border-top: 1px solid #232833;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
     }
     .foot-btn {
       border: none;
       background: transparent;
-      color: #cbd5e1;
-      font: 500 11px "Segoe UI", sans-serif;
+      color: #b4b8c2;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
       cursor: pointer;
       padding: 3px 7px;
       border-radius: 5px;
-      display: flex;
+      display: inline-flex;
       align-items: center;
       gap: 5px;
+      transition: background 0.12s, color 0.12s;
     }
-    .foot-btn:hover { background: #232833; color: #ffffff; }
-    .foot-btn.quit { color: #94a3b8; }
-    .foot-btn.quit:hover { color: #fda4af; background: rgba(244, 63, 94, 0.12); }
+    .foot-btn:hover { background: #1e2026; color: #ffffff; }
+    .foot-btn.quit { color: #8e9299; }
+    .foot-btn.quit:hover { color: #fca5a5; background: rgba(229, 72, 77, 0.14); }
   </style>
 </head>
 <body>
   <div class="shell">
     <div id="titlebar" class="titlebar" data-tauri-drag-region>
       <div class="brand" data-tauri-drag-region>
-        <span class="brand-icon" data-tauri-drag-region>ST</span>
+        <span class="brand-icon" data-tauri-drag-region>
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5.5 2.5H3.5a1 1 0 0 0-1 1v2" />
+            <path d="M10.5 2.5h2a1 1 0 0 1 1 1v2" />
+            <path d="M5.5 13.5H3.5a1 1 0 0 1-1-1v-2" />
+            <path d="M10.5 13.5h2a1 1 0 0 0 1-1v-2" />
+            <circle cx="8" cy="8" r="2" fill="#e5484d" stroke="none" />
+          </svg>
+        </span>
         <span data-tauri-drag-region>SnipTray Quick Capture</span>
       </div>
       <div class="win-btns">
-        <button id="btn-hide" class="win-btn" title="Hide to Tray">—</button>
-        <button id="btn-close" class="win-btn close" title="Hide to Tray">✕</button>
+        <button id="btn-hide" class="win-btn" title="Hide to Tray" aria-label="Minimize">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M3.5 8.5h9" />
+          </svg>
+        </button>
+        <button id="btn-close" class="win-btn close" title="Hide to Tray" aria-label="Close">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
       </div>
     </div>
 
     <div class="body">
       <div class="modes">
         <button class="mode-btn active" data-mode="region" title="Drag to select region">
-          <span class="mode-icon">✂</span>
+          <span class="mode-icon">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 2.5H3.5a1 1 0 0 0-1 1V5" />
+              <path d="M11 2.5h1.5a1 1 0 0 1 1 1V5" />
+              <path d="M5 13.5H3.5a1 1 0 0 1-1-1V11" />
+              <path d="M11 13.5h1.5a1 1 0 0 0 1-1V11" />
+            </svg>
+          </span>
           <span>Region</span>
         </button>
         <button class="mode-btn" data-mode="scroll" title="Panoramic scroll capture">
-          <span class="mode-icon">↕</span>
+          <span class="mode-icon">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 2.5v11" />
+              <path d="M5.2 5.2L8 2.5l2.8 2.7" />
+              <path d="M5.2 10.8L8 13.5l2.8-2.7" />
+            </svg>
+          </span>
           <span>Scroll</span>
         </button>
         <button class="mode-btn" data-mode="fullscreen" title="Capture full monitor">
-          <span class="mode-icon">🖥</span>
+          <span class="mode-icon">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="12" height="8.5" rx="1.2" />
+              <path d="M5.5 13.5h5M8 11.5v2" />
+            </svg>
+          </span>
           <span>Full</span>
         </button>
       </div>
@@ -287,6 +354,14 @@
               <span class="slider"></span>
             </span>
           </label>
+          <div class="toggle-row">
+            <span>Delay Timer</span>
+            <div class="delay-pills" id="tray-delay-pills">
+              <button type="button" class="delay-pill active" data-delay="0">0s</button>
+              <button type="button" class="delay-pill" data-delay="3">3s</button>
+              <button type="button" class="delay-pill" data-delay="5">5s</button>
+            </div>
+          </div>
         </div>
 
         <div class="capture-col">
@@ -297,8 +372,19 @@
     </div>
 
     <div class="footer" data-tauri-drag-region>
-      <button id="btn-quit" class="foot-btn quit" title="Exit SnipTray completely">⏻ Quit</button>
-      <button id="btn-editor" class="foot-btn">✎ Open Editor</button>
+      <button id="btn-quit" class="foot-btn quit" title="Exit SnipTray completely">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+          <path d="M8 2.5v4.5" />
+          <path d="M4.8 4.6a5 5 0 1 0 6.4 0" />
+        </svg>
+        <span>Quit</span>
+      </button>
+      <button id="btn-editor" class="foot-btn">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11.2 2.6l2.2 2.2-7.6 7.6-2.9.7.7-2.9 7.6-7.6z" />
+        </svg>
+        <span>Open Editor</span>
+      </button>
     </div>
   </div>
 

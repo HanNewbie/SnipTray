@@ -25,12 +25,13 @@ canvas {
   top: 16px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(15, 23, 42, 0.92);
-  border: 1px solid #334155;
-  color: #f8fafc;
-  padding: 8px 18px;
-  border-radius: 10px;
-  font: 600 13px "Segoe UI", sans-serif;
+  background: rgba(17, 18, 21, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f4f4f6;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font: 500 12.5px "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
   pointer-events: none;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
 }

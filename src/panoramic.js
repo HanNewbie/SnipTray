@@ -56,7 +56,9 @@ function renderProgress() {
 
 function setAutoUi(active) {
   autoActive = active;
-  autoButton.textContent = active ? "⏸ Pause" : "▶ Auto";
+  autoButton.innerHTML = active
+    ? `<svg class="ico" viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="3" width="3" height="10" rx="0.8"/><rect x="9.5" y="3" width="3" height="10" rx="0.8"/></svg><span>Pause</span>`
+    : `<svg class="ico" viewBox="0 0 16 16" fill="currentColor"><path d="M4.5 3.2l8 4.8-8 4.8V3.2z"/></svg><span>Auto</span>`;
   autoButton.classList.toggle("active", active);
   hud.classList.toggle("auto", active);
   renderProgress();
@@ -64,7 +66,7 @@ function setAutoUi(active) {
 
 function showStatusMessage(message, isWarn = true, durationMs = 2600) {
   warningUntil = Date.now() + durationMs;
-  info.textContent = isWarn ? `⚠ ${message}` : message;
+  info.textContent = message;
   info.title = message;
   info.classList.toggle("warn-text", isWarn);
   hud.classList.toggle("warn", isWarn);

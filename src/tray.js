@@ -26,6 +26,24 @@ const chkCopy = document.getElementById("chk-copy");
 const btnCapture = document.getElementById("btn-capture");
 const captureSub = document.getElementById("capture-sub");
 
+let selectedDelay = Number(localStorage.getItem("sniptray_capture_delay")) || 0;
+if (![0, 3, 5].includes(selectedDelay)) selectedDelay = 0;
+
+function syncDelayUI() {
+  document.querySelectorAll(".delay-pill").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.delay) === selectedDelay);
+  });
+}
+syncDelayUI();
+
+document.querySelectorAll(".delay-pill").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    selectedDelay = Number(btn.dataset.delay) || 0;
+    localStorage.setItem("sniptray_capture_delay", String(selectedDelay));
+    syncDelayUI();
+  });
+});
+
 chkPreview.checked = localStorage.getItem("sniptray_preview_editor") !== "0";
 chkCopy.checked = localStorage.getItem("sniptray_auto_copy") !== "0";
 
@@ -60,12 +78,13 @@ document.getElementById("btn-quit").addEventListener("click", () => invoke("quit
 btnCapture.addEventListener("click", async () => {
   btnCapture.disabled = true;
   const label = MODE_LABELS[selectedMode] || "Region Mode";
-  captureSub.textContent = "Capturing…";
+  captureSub.textContent = selectedDelay > 0 ? `Waiting ${selectedDelay}s…` : "Capturing…";
   try {
     await invoke("quick_capture_cmd", {
       mode: selectedMode,
       autoCopy: chkCopy.checked,
       previewInEditor: chkPreview.checked,
+      delaySecs: selectedDelay,
     });
     captureSub.textContent = label;
   } catch (err) {

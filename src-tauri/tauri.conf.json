@@ -19,7 +19,7 @@
         "resizable": true,
         "center": true,
         "theme": "Dark",
-        "backgroundColor": "#0F141E"
+        "backgroundColor": "#0e0f12"
       },
       {
         "label": "panoramic",
@@ -32,7 +32,7 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false,
-        "backgroundColor": "#111827"
+        "backgroundColor": "#111215"
       },
       {
         "label": "tray",
@@ -45,7 +45,7 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false,
-        "backgroundColor": "#16181D"
+        "backgroundColor": "#111215"
       }
     ],
     "security": {
